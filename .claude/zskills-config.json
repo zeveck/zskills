@@ -2,37 +2,51 @@
   "$schema": "./zskills-config.schema.json",
   "project_name": "zskills",
   "timezone": "America/New_York",
-
   "execution": {
-    "landing": "cherry-pick",
-    "main_protected": false,
-    "branch_prefix": "feat/"
+    "landing": "pr",
+    "main_protected": true,
+    "branch_prefix": "feat/",
+    "max_concurrent_worktrees": 4,
+    "dashboard_completed_days": 14,
+    "dashboard_completed_limit": 500
   },
-
+  "commit": {
+    "co_author": "Claude Opus 4.8 (1M context) <noreply@anthropic.com>"
+  },
+  "logging": {
+    "enabled": true,
+    "dir": ""
+  },
   "testing": {
-    "unit_cmd": "bash tests/test-hooks.sh",
-    "full_cmd": "bash tests/test-hooks.sh",
+    "unit_cmd": "bash tests/run-all.sh",
+    "full_cmd": "bash tests/run-all.sh",
     "output_file": ".test-results.txt",
-    "file_patterns": ["tests/**/*.sh"]
+    "file_patterns": [
+      "tests/**/*.sh"
+    ]
   },
-
   "dev_server": {
     "cmd": "",
-    "port_script": "",
+    "default_port": 8080,
     "main_repo_path": "/workspaces/zskills"
   },
-
   "ui": {
     "file_patterns": "",
     "auth_bypass": ""
   },
-
   "ci": {
     "auto_fix": true,
     "max_fix_attempts": 2
   },
-
   "agents": {
     "min_model": "auto"
+  },
+  "dashboard": {
+    "work_on_plans_trigger": ""
+  },
+  "output": {
+    "plans_dir": "docs/plans",
+    "issues_dir": "docs/issues",
+    "reports_dir": "docs/reports"
   }
 }

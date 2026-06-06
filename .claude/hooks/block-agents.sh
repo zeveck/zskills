@@ -1,4 +1,5 @@
 #!/bin/bash
+# zskills-hook-version: 2026.05.0
 # Block Agent (subagent) dispatches that use a model below agents.min_model.
 # Registered under the Agent PreToolUse matcher in .claude/settings.json.
 #
@@ -13,6 +14,13 @@
 # dispatch site in run-plan, fix-issues, do) cover the residual case where
 # neither tool input nor agent definition specifies a model (subagent inherits
 # from parent session, which is typically Opus or Sonnet).
+
+# D16(a) plugin-lane conditional-skip shim. No-op on the /update-zskills
+# lane (CLAUDE_PLUGIN_ROOT unset → guard below skips the source). On the
+# plugin lane it defers to a settings.json-registered copy of this hook to
+# prevent double-fire when both install lanes are active. Must be the first
+# executable line; the shim controls its own exit/return.
+[ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && [ -f "${CLAUDE_PLUGIN_ROOT}/hooks/_lib/plugin-hook-skip-if-mirrored.sh" ] && source "${CLAUDE_PLUGIN_ROOT}/hooks/_lib/plugin-hook-skip-if-mirrored.sh"
 
 INPUT=$(cat)
 
@@ -139,8 +147,20 @@ if [ -z "$DISPATCH_MODEL" ]; then
 fi
 
 # Step 3: Apply ordinal check
-# If DISPATCH_MODEL is empty, ordinal=0 (unknown) → always pass
+# If DISPATCH_MODEL is empty, ordinal=0 (unknown) → ALMOST always pass.
+# Defensive layered fix (issue #479): if the unresolved subagent_type is on
+# the known-Haiku-pinned list (built-in subagent types that the Claude Code
+# environment ships pinned to Haiku), deny instead of allowing. This fails
+# closed against future built-in pinned types being added before this repo
+# ships a corresponding `.claude/agents/<type>.md` override. The primary
+# defense is the override file itself (Step 2 lookup); this is a backstop.
+KNOWN_HAIKU_PINNED_SUBAGENTS=" Explore "
 if [ -z "$DISPATCH_MODEL" ]; then
+  if [ -n "$SUBAGENT_TYPE" ] && [[ "$KNOWN_HAIKU_PINNED_SUBAGENTS" == *" $SUBAGENT_TYPE "* ]]; then
+    printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"subagent_type %s is pinned to Haiku in the host environment but has no .claude/agents/%s.md override resolving it to a higher model. Either pass an explicit model: argument (e.g., model: \"opus\") or add an agent definition file. See CLAUDE.md `## Subagent Dispatch`."}}\n' \
+      "$SUBAGENT_TYPE" "$SUBAGENT_TYPE"
+    exit 0
+  fi
   exit 0
 fi
 

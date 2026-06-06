@@ -3,6 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
 <title>Z Skills System</title>
 <style>
   :root {
@@ -61,6 +62,9 @@
   }
   nav a { color: var(--text-dim); white-space: nowrap; }
   nav a:hover { color: var(--accent); text-decoration: none; }
+  nav .nav-sep { color: var(--border); margin-left: auto; padding: 0 4px; user-select: none; }
+  nav a.cross { color: var(--text); }
+  nav a.cross:hover { color: var(--accent); }
   nav .logo { color: var(--accent); font-weight: 700; font-size: 1.1em; }
 
   /* Container */
@@ -263,13 +267,14 @@
 
 <nav>
   <span class="logo">Z Skills</span>
-  <a href="#skills">18 Skills</a>
-  <a href="#quickstart">Typical Workflow</a>
+  <a href="#skills">23 Skills</a>
   <a href="#workflows">Workflows</a>
   <a href="#schedulable">Schedulable</a>
   <a href="#patterns">Patterns</a>
   <a href="#safety">Safety</a>
-  <a href="https://github.com/zeveck/zskills">GitHub</a>
+  <span class="nav-sep">&#9474;</span>
+  <a href="https://zskills.synapticnoise.com/docs/" class="cross">Docs &rarr;</a>
+  <a href="https://github.com/zeveck/zskills" class="cross">GitHub &rarr;</a>
 </nav>
 
 <div class="container">
@@ -277,11 +282,12 @@
 <!-- HERO -->
 <section class="hero" style="margin-bottom: 6px; padding-bottom: 20px;">
   <h1>Z Skills System</h1>
-  <p>Z Skills turns Claude Code into a disciplined engineering team. 18 core skills that plan, build, test, fix, and ship &mdash; with verification at every step. Each skill encodes a workflow that used to need hands-on guidance, so it runs with a single command.</p>
-  <p>Currently: 18 core skills and 3 block-diagram extensions covering plan drafting, feature implementation, bug fixing, verification, testing, documentation, and safe code landing. Six support cron scheduling for unattended execution.</p>
+  <p>Z Skills accelerates and automates engineering work, adding guardrails and guidance to help Claude Code with various software development workflows. Its 23 skills assist with planning, building, testing, fixing, verifying, and shipping, turning many tasks into disciplined commands gated by review and verification. Six can run on a schedule, for unattended, round-the-clock output.</p>
+  <p>Branches, worktrees, commits, and pull requests are how work gets planned, verified, and landed &mdash; so a git-based project is assumed.</p>
+  <p style="font-size: 0.95em; color: var(--text-dim);">Install via the plugin marketplace (<code>/plugin install zs@zskills</code>, slash prefix <code>/zs:</code>) or the <code>/update-zskills</code> script (bare slash prefix) &mdash; full setup in the <a href="https://github.com/zeveck/zskills">README</a>.</p>
 </section>
 
-<!-- ALL 20 SKILLS -->
+<!-- ALL 23 SKILLS -->
 <section id="skills" class="fade-in" style="margin-top: 0; padding-top: 0;">
       <div class="skill-mini-grid" style="grid-template-columns: 1fr; max-width: 600px; margin: 0 auto 24px;">
         <div class="skill-mini" style="border-color: var(--accent); border-width: 2px;">
@@ -298,15 +304,23 @@
         </div>
         <div class="skill-mini" style="border-color: var(--accent);">
           <h5><code>/draft-plan</code></h5>
-          <p>Adversarial plan drafting. Multiple agents research, draft, review, play devil's advocate, refine over up to 3 rounds. Scope check escalates to <code>/research-and-plan</code> when the task is too big.</p>
+          <p>Adversarial plan drafting. Multiple agents research, draft, review, play devil's advocate, refine over up to 3 rounds. Scope check escalates to <code>/research-and-plan</code> when the task is too big. Optional <code>brainstorm</code> flag runs an interactive design dialogue first; optional <code>quiz</code> flag runs an interactive requirements interview first.</p>
         </div>
         <div class="skill-mini" style="border-color: var(--accent);">
           <h5><code>/refine-plan</code></h5>
           <p>Refine an in-progress plan. Reviews remaining phases against completed work, finds stale references and specification gaps, refines in place. Generates a Drift Log documenting how completed phases diverged from the original draft.</p>
         </div>
         <div class="skill-mini" style="border-color: var(--accent);">
+          <h5><code>/draft-tests</code></h5>
+          <p>Append a <code>### Tests</code> subsection to each pending phase of an existing plan, via a senior-QE reviewer + devil's-advocate + refiner loop. Sister skill to <code>/draft-plan</code>, scoped to test specs; completed phases are checksum-gated and never modified.</p>
+        </div>
+        <div class="skill-mini" style="border-color: var(--accent);">
           <h5><code>/plans</code></h5>
           <p>Plan dashboard. View index, find next ready plan, batch-execute.</p>
+        </div>
+        <div class="skill-mini" style="border-color: var(--accent);">
+          <h5><code>/work-on-plans</code></h5>
+          <p>Batch-execute the prioritized ready queue from the dashboard. Reads <code>.zskills/monitor-state.json</code> and dispatches <code>/run-plan</code> sequentially across ready plans.</p>
         </div>
       </div>
 
@@ -319,10 +333,6 @@
         <div class="skill-mini" style="border-color: var(--green);">
           <h5><code>/do</code></h5>
           <p>Lightweight dispatcher for ad-hoc tasks. Worktree isolation, auto-push, cron scheduling. For work too small for <code>/run-plan</code>.</p>
-        </div>
-        <div class="skill-mini" style="border-color: var(--green);">
-          <h5><code>/commit</code></h5>
-          <p>Inventories changes, classifies by scope, traces imports recursively, protects other agents' work. Pre-staging index check. Supports push and land modes.</p>
         </div>
       </div>
 
@@ -337,7 +347,7 @@
           <p>Commit audit: reviews recent commits for test gaps. Bash mode: adversarial stress-testing. Both file GitHub issues.</p>
         </div>
         <div class="skill-mini" style="border-color: var(--accent2);">
-          <h5><code>/manual-testing</code></h5>
+          <h5><code>/manual-testing</code> <span style="font-size: 0.7em; background: var(--surface2); padding: 2px 6px; border-radius: 4px; color: var(--text-dim); font-weight: 400; margin-left: 6px;">helper</span></h5>
           <p>Playwright-cli recipes with exact CSS selectors, event sequences, and auth bypass for browser-based verification.</p>
         </div>
       </div>
@@ -353,10 +363,6 @@
           <p>Interactive companion to <code>/fix-issues</code>. Presents sprint results with diffs and test results. Every step ends with STOP AND WAIT for user judgment.</p>
         </div>
         <div class="skill-mini" style="border-color: var(--orange);">
-          <h5><code>/review-feedback</code></h5>
-          <p>Triages exported user feedback JSON, deduplicates against existing issues, files via <code>gh</code>.</p>
-        </div>
-        <div class="skill-mini" style="border-color: var(--orange);">
           <h5><code>/investigate</code></h5>
           <p>Root-cause debugging: reproduce, trace, prove the cause with evidence, write regression test, then fix. No guessing.</p>
         </div>
@@ -365,12 +371,24 @@
       <h4 style="color: var(--accent); margin: 24px 0 12px;">Utility &amp; Reference</h4>
       <div class="skill-mini-grid">
         <div class="skill-mini" style="border-color: var(--text-dim);">
+          <h5><code>/zskills-dashboard</code></h5>
+          <p>Local web dashboard for plans, issues, worktrees, branches, and tracking activity. Drag-and-drop priority queue. <code>start</code> launches a detached Python server, <code>stop</code> SIGTERMs it, <code>status</code> reports uptime.</p>
+        </div>
+        <div class="skill-mini" style="border-color: var(--text-dim);">
+          <h5><code>/session-report</code></h5>
+          <p>Audit what THIS session said it would do vs. what's actually shipped. Verifies session-mentioned items against ground truth (git, PRs, plans, worktrees), not conversation memory &mdash; catches "I'll send a fix" turns that never happened.</p>
+        </div>
+        <div class="skill-mini" style="border-color: var(--text-dim);">
           <h5><code>/briefing</code></h5>
           <p>Project status briefing: summary (triage), report (markdown), verify (sign-off items), current (in-flight), worktrees (cleanup readiness).</p>
         </div>
         <div class="skill-mini" style="border-color: var(--text-dim);">
-          <h5><code>/doc</code></h5>
-          <p>Documentation audit and gap-filling across modules, examples, and high-level docs. Three modes, including newsletter generation.</p>
+          <h5><code>/commit</code></h5>
+          <p>Inventories changes, classifies by scope, traces imports recursively, protects other agents' work. Pre-staging index check. Supports push and land modes.</p>
+        </div>
+        <div class="skill-mini" style="border-color: var(--text-dim);">
+          <h5><code>/cleanup-merged</code></h5>
+          <p>Post-PR-merge local normalization. Fetches origin with &minus;&minus;prune, switches off a feature branch whose PR merged, pulls main, deletes local feature branches whose upstreams are gone. Safe to run anytime; bails on a dirty tree.</p>
         </div>
         <div class="skill-mini" style="border-color: var(--text-dim);">
           <h5><code>/update-zskills</code></h5>
@@ -378,97 +396,57 @@
         </div>
       </div>
 
-      <h4 style="color: var(--accent); margin: 24px 0 12px;">Block Diagram Add-on</h4>
+      <h4 style="color: var(--text-dim); margin: 24px 0 12px;">Helpers <span style="font-weight: 400; font-size: 0.8em; color: var(--text-dim);">(internal, dispatched by other skills &mdash; not designed for direct user invocation)</span></h4>
       <div class="skill-mini-grid">
-        <div class="skill-mini" style="border-color: var(--pink);">
-          <h5><code>/add-block</code></h5>
-          <p>Full 13-step lifecycle for new block types: plan, implement, register, UI, docs, tests, example, codegen, verification, landing.</p>
+        <div class="skill-mini" style="border-color: var(--border);">
+          <h5><code>/land-pr</code> <span style="font-size: 0.7em; background: var(--surface2); padding: 2px 6px; border-radius: 4px; color: var(--text-dim); font-weight: 400; margin-left: 6px;">helper</span></h5>
+          <p>PR landing helper &mdash; rebase, push, create-or-detect PR, poll CI, optional auto-merge. Dispatched by <code>/run-plan</code>, <code>/commit pr</code>, <code>/do pr</code>, and <code>/fix-issues</code>. <code>user-invocable: false</code> hides it from the <code>/</code> menu.</p>
         </div>
-        <div class="skill-mini" style="border-color: var(--pink);">
-          <h5><code>/add-example</code></h5>
-          <p>Example model creation: research the concept, design layout, build model file, register, test, screenshot, verify.</p>
-        </div>
-        <div class="skill-mini" style="border-color: var(--pink);">
-          <h5><code>/model-design</code></h5>
-          <p>Layout guidelines for block diagrams and state charts, based on MAAB/NASA standards.</p>
+        <div class="skill-mini" style="border-color: var(--border);">
+          <h5><code>/create-worktree</code> <span style="font-size: 0.7em; background: var(--surface2); padding: 2px 6px; border-radius: 4px; color: var(--text-dim); font-weight: 400; margin-left: 6px;">helper</span></h5>
+          <p>Unified worktree creation. Tier 1 caller (bash inside <code>/run-plan</code>, <code>/fix-issues</code>, <code>/do</code>) must pass <code>--pipeline-id</code> verbatim &mdash; the script rejects invocations without the flag (rc 5). Tier 2 user/Claude invocation works ad-hoc but is rarely needed in practice.</p>
         </div>
       </div>
 
-</section>
 
-<!-- TYPICAL WORKFLOW -->
-<section id="quickstart" class="fade-in">
-  <h2>Typical Workflow</h2>
-
-  <table>
-    <tr><th>Command</th><th>What It Does</th><th>When</th></tr>
-    <tr>
-      <td><code>/briefing</code></td>
-      <td>See what happened, what needs attention, what's in flight</td>
-      <td>Start of session</td>
-    </tr>
-    <tr>
-      <td><code>/draft-plan plans/FOO.md</code></td>
-      <td>Research, draft, and refine a plan through adversarial review</td>
-      <td>Starting a feature</td>
-    </tr>
-    <tr>
-      <td><code>/run-plan plans/FOO.md finish auto</code></td>
-      <td>Execute all remaining phases autonomously</td>
-      <td>Implementing</td>
-    </tr>
-    <tr>
-      <td><code>/verify-changes</code></td>
-      <td>Audit diffs, run tests, manual-test UI, fix issues</td>
-      <td>Before committing</td>
-    </tr>
-    <tr>
-      <td><code>/commit</code></td>
-      <td>Stage with dependency tracing, protect other agents' work</td>
-      <td>Landing code</td>
-    </tr>
-  </table>
 </section>
 
 <!-- THE FOUR WORKFLOWS -->
 <section id="workflows" class="fade-in">
   <h2>How They Work Together</h2>
 
-  <h3>1. Build Features</h3>
+  <h3>1. Build Autonomously</h3>
+  <p><code>/research-and-go "Build me a recipe tracker."</code></p>
   <div class="flow">
-    <div class="flow-step"><h5>/research-and-plan</h5><p>Decompose broad goals into sub-plans with dependency analysis.</p></div>
+    <div class="flow-step"><h5>/research-and-go</h5><p>Decomposes a broad goal into sub-plans, drafts each with adversarial review, then executes all of them autonomously. One command, walk away.</p></div>
+  </div>
+  <p style="color: var(--text-dim); font-size: 0.9em; font-style: italic;">This workflow requires a bit of optimism.</p>
+
+  <h3>2. Build Features</h3>
+  <p>The standard flow for a focused feature: draft a spec, execute phase by phase, verify. For broad goals, run <code>/research-and-plan</code> first to get sub-plans, then run them individually or as a metaplan via <code>/run-plan</code>.</p>
+  <div class="flow">
     <div class="flow-step"><h5>/draft-plan</h5><p>Research, draft, review, devil's advocate. Up to 3 rounds.</p></div>
-    <div class="flow-step"><h5>/run-plan</h5><p>Worktree agent implements each phase. Delegate mode for meta-plans.</p></div>
+    <div class="flow-step"><h5>/run-plan</h5><p>Worktree agent implements each phase, verifies, lands.</p></div>
     <div class="flow-step"><h5>/verify-changes</h5><p>Diff review, test coverage, manual test. Recursive until clean.</p></div>
-    <div class="flow-step"><h5>/commit land</h5><p>Trace dependencies, cherry-pick to main, protect other agents' work.</p></div>
   </div>
-  <p style="color: var(--text-dim); font-size: 0.9em;">For broad goals, start with <code>/research-and-plan</code> which decomposes into sub-plans. For focused features, start directly with <code>/draft-plan</code>. Meta-plan phases use delegate mode &mdash; <code>/run-plan</code> invokes the delegated skill on main instead of a worktree.</p>
+  <p style="color: var(--text-dim); font-size: 0.9em; font-style: italic;">Or, to run a plan end-to-end in one shot: <code>/run-plan PLAN.md finish auto</code>.</p>
 
-  <h3>2. Add Components and Examples</h3>
-  <p><code>/add-block UserAuth</code></p>
+  <h3>3. Plan, Refine, Execute</h3>
+  <p><code>/draft-tests</code> pins down what "done" means per phase; <code>/refine-plan</code> catches stale references and invalidated assumptions before the next phase runs. Completed phases are checksum-gated and never re-touched.</p>
   <div class="flow">
-    <div class="flow-step"><h5>Research</h5><p>Check for plan, spawn research agent if needed.</p></div>
-    <div class="flow-step"><h5>Implement</h5><p>Worktree: component class, registration, UI, docs, tests.</p></div>
-    <div class="flow-step"><h5>Test</h5><p>Unit tests, <code>/add-example</code>, manual testing, screenshots.</p></div>
-    <div class="flow-step"><h5>Verify &amp; Land</h5><p>Fresh agent verifies. Report with sign-off. Cherry-pick to main.</p></div>
-  </div>
-
-  <h3>3. Quality Assurance</h3>
-  <p><code>/qe-audit every day at 9am</code> &bull; <code>/verify-changes</code> &bull; <code>/manual-testing</code></p>
-  <div class="flow">
-    <div class="flow-step"><h5>/qe-audit</h5><p>Scheduled commit audit. Files GitHub issues for gaps.</p></div>
-    <div class="flow-step"><h5>/verify-changes</h5><p>Recursive: audit diffs, run tests, manual-test, fix, re-verify.</p></div>
-    <div class="flow-step"><h5>/manual-testing</h5><p>Exact selectors, real events. No page.evaluate().</p></div>
-    <div class="flow-step"><h5>/fix-issues</h5><p>QA issues feed into batch bug-fix sprints.</p></div>
+    <div class="flow-step"><h5>/draft-plan</h5><p>Research, draft, adversarial review, devil's advocate. Iterates until convergence; outputs a plan file.</p></div>
+    <div class="flow-step"><h5>/draft-tests</h5><p>Append test specifications per pending phase. Senior-QE reviewer + devil's-advocate refinement loop.</p></div>
+    <div class="flow-step" style="background: var(--surface2); border-style: dashed;"><h5 style="color: var(--text-dim); font-style: italic;">time passes&hellip;</h5><p>Code lands. Dependencies move. Assumptions decay. Things change.</p></div>
+    <div class="flow-step"><h5>/refine-plan</h5><p>Reviews remaining phases against current code. Flags stale references and invalidated assumptions. Completed phases never modified.</p></div>
+    <div class="flow-step"><h5>/run-plan</h5><p>Worktree agent implements next phase, verifies with separate agent, lands the work.</p></div>
   </div>
 
-  <h3>4. Fix Bugs at Scale</h3>
-  <p><code>/fix-issues sync</code> &rarr; <code>/fix-issues 30 correctness auto every 4h</code> &rarr; <code>/fix-issues plan</code></p>
+  <h3>4. Find and Fix Issues at Scale</h3>
+  <p>A self-running loop: a scheduled audit fills the queue with issues, scheduled fix-issues sprints drain it. Run the two on schedules in <em>separate</em> Claude Code sessions &mdash; one fills, one drains. Prioritize and watch progress in the dashboard.</p>
   <div class="flow">
-    <div class="flow-step"><h5>Sync</h5><p>Update trackers from GitHub. Research new issues.</p></div>
-    <div class="flow-step"><h5>Fix</h5><p>Parallel worktree agents, 1 per issue. Reproduce, fix, test.</p></div>
-    <div class="flow-step"><h5>Report</h5><p>SPRINT_REPORT.md. <code>/fix-report</code> for user sign-off.</p></div>
-    <div class="flow-step"><h5>Plan</h5><p>"Too complex" skips &rarr; <code>/draft-plan</code> &rarr; <code>/run-plan</code>.</p></div>
+    <div class="flow-step"><h5>/qe-audit</h5><p>Scheduled commit audit. Reviews recent commits for test gaps, edge cases, untested branches; files GitHub issues with reproduction recipes.</p></div>
+    <div class="flow-step"><h5>/fix-issues</h5><p>Scheduled sprint. Picks top-priority items from the dashboard queue. Parallel worktree agents, one per issue. Reproduce, fix, test, auto-land passing fixes.</p></div>
+    <div class="flow-step"><h5>/zskills-dashboard</h5><p>Live local view of the loop: pending issues, running worktrees, recent landings. Drag-and-drop priority reorder.</p></div>
   </div>
 </section>
 
@@ -500,8 +478,8 @@
       <td>Commit audit + issue filing each fire</td>
     </tr>
     <tr>
-      <td><code>/plans</code></td>
-      <td><code>/plans work 3 auto every 6h</code></td>
+      <td><code>/work-on-plans</code></td>
+      <td><code>/work-on-plans 3 auto every 6h</code></td>
       <td>Execute next 3 ready plans each fire</td>
     </tr>
     <tr>
@@ -527,13 +505,13 @@
 <!-- SHARED PATTERNS -->
 <section id="patterns" class="fade-in">
   <h2>Shared Patterns</h2>
-  <p>Seven patterns recur across the system.</p>
+  <p>Six patterns recur across the system.</p>
 
   <table>
     <tr><th>Pattern</th><th>What It Does</th></tr>
     <tr>
       <td><strong>Worktree isolation</strong></td>
-      <td>Each agent works in a separate git worktree. <code>scripts/port.sh</code> gives each a deterministic dev server port.</td>
+      <td>Built for parallel agent work: most skills can run the agent in its own git worktree (configurable).</td>
     </tr>
     <tr>
       <td><strong>Cron scheduling</strong></td>
@@ -555,17 +533,13 @@
       <td><strong>Report generation</strong></td>
       <td>Persistent Markdown reports with sign-off checklists, screenshots, and verification instructions.</td>
     </tr>
-    <tr>
-      <td><strong>Dependency tracing</strong></td>
-      <td>Before staging, recursively trace imports. If <code>A.js</code> imports <code>B.js</code>, both get committed.</td>
-    </tr>
   </table>
 </section>
 
 <!-- SAFETY AND RELIABILITY -->
 <section id="safety" class="fade-in">
   <h2>Safety and Reliability</h2>
-  <p>Agents work in worktrees, but they still need guardrails. The system uses a PreToolUse hook (<code>block-unsafe.sh</code>) that reads the session transcript to enforce key invariants:</p>
+  <p>Even with solid skills to guide them, agents need guardrails. The system uses a PreToolUse hook (<code>block-unsafe.sh</code>) that reads the session transcript to enforce key invariants:</p>
 
   <table>
     <tr><th>What's Enforced</th><th>How</th></tr>
@@ -593,97 +567,19 @@
       <td>No piping test output</td>
       <td>Blocks test commands with <code>|</code> -- must capture to file</td>
     </tr>
-    <tr>
-      <td>No directory-level log staging</td>
-      <td>Blocks <code>git add .claude/logs/</code></td>
-    </tr>
   </table>
 
   <p>The hook runs on every Bash tool call. It reads the transcript (written by the Claude Code runtime, not the agent) so evidence cannot be fabricated.</p>
 
   <p>Skills add softer enforcement at decision points: pre-landing checklists, verification timeouts (45 min for verifiers, 2h for implementers), and a Failure Protocol that kills crons and preserves state on errors.</p>
 
-  <details>
-    <summary>Incident Log and Lessons Learned (click to expand)</summary>
-    <div class="details-body">
-
-      <p>Every safety rule traces back to a real incident. Here are the ones that shaped the system.</p>
-
-      <table>
-        <tr><th>Incident</th><th>What Happened</th><th>What It Drove</th></tr>
-        <tr>
-          <td><strong>17-File Wipe</strong></td>
-          <td>Agent "cleaned up" 17 files of other agents' uncommitted work</td>
-          <td>Hook blocks <code>git checkout --</code>, <code>git restore</code></td>
-        </tr>
-        <tr>
-          <td><strong>9-File Stash Drop</strong></td>
-          <td><code>git stash pop</code> failed; agent ran <code>git stash drop</code>, destroying the only copy</td>
-          <td>Hook blocks <code>git stash drop/clear</code></td>
-        </tr>
-        <tr>
-          <td><strong>Silent 13-Fix Revert</strong></td>
-          <td>Agent checked out old files to investigate, never restored them, committed -- reverting 13 fixes</td>
-          <td>Hook blocks <code>git checkout &lt;commit&gt; -- &lt;file&gt;</code></td>
-        </tr>
-        <tr>
-          <td><strong>50-Fix Sweep</strong></td>
-          <td><code>git add .</code> swept another session's unfinished changes into a 50-fix commit</td>
-          <td>Hook blocks <code>git add .</code> / <code>git add -A</code></td>
-        </tr>
-        <tr>
-          <td><strong>Visual Feature Disaster</strong></td>
-          <td>100% visual feature landed with zero manual testing or screenshots</td>
-          <td>Transcript hooks require <code>playwright-cli</code> for UI commits</td>
-        </tr>
-        <tr>
-          <td><strong>Issue Misread</strong></td>
-          <td>"Reset button" paraphrased as "clear canvas" -- wrong feature built</td>
-          <td>Verbatim issue body + plan text in all agent dispatches</td>
-        </tr>
-        <tr>
-          <td><strong>3-Hour Test Thrash</strong></td>
-          <td>Agents wasted 3 hours trying to run tests in worktrees without dev servers</td>
-          <td>Verbatim test recipe included in every agent dispatch</td>
-        </tr>
-        <tr>
-          <td><strong>Auto-mode Bleed</strong></td>
-          <td>After auto-mode execution, agent kept committing without permission in interactive mode. Context compaction preserved the auto-commit pattern.</td>
-          <td>Explicit mode reset after auto runs</td>
-        </tr>
-        <tr>
-          <td><strong>Pre-staged Sweep</strong></td>
-          <td>Commit swept 146 lines of another session's work because files were pre-staged in the index</td>
-          <td>Pre-staging index check in <code>/commit</code></td>
-        </tr>
-        <tr>
-          <td><strong>Force-removed Worktree Logs</strong></td>
-          <td>Agent dismissed modified logs as "just log files" and force-removed worktree, losing the build record</td>
-          <td>Log extraction requirement before worktree removal</td>
-        </tr>
-      </table>
-
-      <h4 style="color: var(--accent); margin: 24px 0 12px;">What we've learned about LLM compliance</h4>
-
-      <table>
-        <tr><th>Approach</th><th>Effectiveness</th></tr>
-        <tr><td>Hook hard blocks</td><td><span class="strength-high">High</span></td></tr>
-        <tr><td>Concrete recipes at decision points</td><td><span class="strength-high">High</span></td></tr>
-        <tr><td>Verbatim text requirements</td><td><span class="strength-high">High</span></td></tr>
-        <tr><td>Transcript-based verification</td><td><span class="strength-high">High</span></td></tr>
-        <tr><td>Past failure stories in prompts</td><td><span class="strength-low">Low-Med</span></td></tr>
-        <tr><td>Rules in long appendix sections</td><td><span class="strength-low">Low</span></td></tr>
-      </table>
-
-    </div>
-  </details>
 </section>
 
 <!-- CLOSING -->
 <section class="fade-in" style="text-align:center; padding: 40px 0; border-top: 2px solid var(--border);">
-  <p style="font-size: 1.05em; color: var(--text); max-width: 800px; margin: 0 auto;"><strong>18 skills that plan, build, test, fix, and ship &mdash; so one developer can run a full engineering team.</strong></p>
+  <p style="font-size: 1.05em; color: var(--text); max-width: 800px; margin: 0 auto;"><strong>23 core skills (21 user-facing + 2 helpers) that plan, build, test, fix, and ship &mdash; so one developer can run a full engineering team.</strong></p>
   <p style="margin-top: 16px;"><a href="https://github.com/zeveck/zskills">github.com/zeveck/zskills</a></p>
-  <p style="margin-top: 24px; font-size: 0.85em; color: var(--text-dim);">Built with Claude Code (Claude Opus 4.6) &mdash; Z Skills System.</p>
+  <p style="margin-top: 24px; font-size: 0.85em; color: var(--text-dim);">Z Skills System by Rich Conlan. Built with Claude Code (Claude Opus 4.6 / 4.7 / 4.8).</p>
 </section>
 
 </div>

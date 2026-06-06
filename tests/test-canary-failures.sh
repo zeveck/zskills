@@ -81,6 +81,12 @@ setup_fixture_repo() {
   git -C "$tmp" config user.email "canary@test.local"
   git -C "$tmp" config user.name "canary"
   git -C "$tmp" commit --allow-empty -q -m "init"
+  # Install the zskills-paths helper so post-run-invariants.sh can source
+  # it (Phase 3 path-config migration).
+  mkdir -p "$tmp/.claude/skills/update-zskills/scripts"
+  cp "$REPO_ROOT/skills/update-zskills/scripts/zskills-paths.sh" \
+     "$tmp/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  echo '{}' > "$tmp/.claude/zskills-config.json"
   echo "$tmp"
 }
 
@@ -133,18 +139,18 @@ expect_allow 'heredoc containing git stash -u' "$(printf 'cat <<EOF\ngit stash -
 # ---------------------------------------------------------------------------
 # Phase 2 — land-phase.sh reproducers
 # ---------------------------------------------------------------------------
-# Script signature is ONE arg: `bash scripts/land-phase.sh <worktree-path>`.
+# Script signature is ONE arg: `bash skills/commit/scripts/land-phase.sh <worktree-path>`.
 # MAIN_ROOT resolution uses `git rev-parse --git-common-dir` from CWD, so
 # every invocation subshell-cd's into the fixture's primary repo first.
-SCRIPT="$REPO_ROOT/scripts/land-phase.sh"
+SCRIPT="$REPO_ROOT/skills/commit/scripts/land-phase.sh"
 
 section "write-landed.sh: rc-checked atomic marker writes (3 cases)"
-# Locks in the rc-check behavior introduced with scripts/write-landed.sh.
+# Locks in the rc-check behavior introduced with skills/commit/scripts/write-landed.sh.
 # The ad-hoc cat+mv pattern this helper replaces silently wrote empty/
 # partial markers on disk-full / read-only failures; the helper catches
 # those via `if ! cat ...` and `if ! mv ...` with loud stderr + rc=1.
 
-WRITE_LANDED="$REPO_ROOT/scripts/write-landed.sh"
+WRITE_LANDED="$REPO_ROOT/skills/commit/scripts/write-landed.sh"
 
 # Case 1: happy path — cat body into helper, .landed ends up with correct content.
 wl_primary=$(setup_fixture_repo)
@@ -190,15 +196,15 @@ expect_script_exit \
   bash -c "cd \"$dirty_primary\" && bash \"$SCRIPT\" \"$dirty_worktree\""
 
 section "land-phase.sh: tracked ephemeral rejected (4 cases)"
-# Array-drift guard: confirm scripts/land-phase.sh still lists exactly the
+# Array-drift guard: confirm skills/commit/scripts/land-phase.sh still lists exactly the
 # four ephemeral names we cover below. If the script's list drifts from
 # this plan's list, fail loudly so test authors update this phase rather
 # than silently passing against a changed list.
 EXPECTED_EPHEMERAL='EPHEMERAL_FILES=(".test-results.txt" ".test-baseline.txt" ".worktreepurpose" ".zskills-tracked")'
-if grep -qxF "$EXPECTED_EPHEMERAL" "$REPO_ROOT/scripts/land-phase.sh"; then
-  pass "array-drift guard: scripts/land-phase.sh EPHEMERAL_FILES matches plan"
+if grep -qxF "$EXPECTED_EPHEMERAL" "$REPO_ROOT/skills/commit/scripts/land-phase.sh"; then
+  pass "array-drift guard: skills/commit/scripts/land-phase.sh EPHEMERAL_FILES matches plan"
 else
-  fail "array-drift guard: scripts/land-phase.sh EPHEMERAL_FILES does NOT match plan list — update this phase"
+  fail "array-drift guard: skills/commit/scripts/land-phase.sh EPHEMERAL_FILES does NOT match plan list — update this phase"
 fi
 
 for eph in ".test-results.txt" ".test-baseline.txt" ".worktreepurpose" ".zskills-tracked"; do
@@ -318,7 +324,7 @@ expect_script_exit \
   "worktree-add-safe Case 1 (fresh): rc=0, new worktree via -b" \
   0 \
   "Preparing worktree" \
-  bash -c "cd \"$ws1_primary\" && bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-fresh \"$ws1_wt\" main"
+  bash -c "cd \"$ws1_primary\" && bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-fresh \"$ws1_wt\" main"
 
 # Case 2 — equivalent-to-main: branch points at main tip (0 ahead, 0 behind)
 # → rc=0, helper deletes stale ref and creates fresh.
@@ -338,7 +344,7 @@ expect_script_exit \
   "worktree-add-safe Case 2 (equivalent-to-main): rc=0, stale ref deleted" \
   0 \
   "equivalent to main — deleting stale ref" \
-  bash -c "cd \"$ws2_primary\" && bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-equiv \"$ws2_wt\" main"
+  bash -c "cd \"$ws2_primary\" && bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-equiv \"$ws2_wt\" main"
 
 # Case 3 — behind-only (poisoned): branch from old main, main advances →
 # rc=3 with "poisoned stale branch" stderr.
@@ -354,7 +360,7 @@ expect_script_exit \
   "worktree-add-safe Case 3 (behind-only poisoned): rc=3 with poisoning message" \
   3 \
   "poisoned stale branch" \
-  bash -c "cd \"$ws3_primary\" && bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-behind \"$ws3_wt\" main"
+  bash -c "cd \"$ws3_primary\" && bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-behind \"$ws3_wt\" main"
 
 # Case 4 — ahead without opt-in: branch ahead of main, no env var → rc=4
 # with ZSKILLS_ALLOW_BRANCH_RESUME guidance.
@@ -370,7 +376,7 @@ expect_script_exit \
   "worktree-add-safe Case 4 (ahead, no opt-in): rc=4 with opt-in guidance" \
   4 \
   "set ZSKILLS_ALLOW_BRANCH_RESUME=1" \
-  bash -c "cd \"$ws4_primary\" && unset ZSKILLS_ALLOW_BRANCH_RESUME; bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-ahead-no \"$ws4_wt\" main"
+  bash -c "cd \"$ws4_primary\" && unset ZSKILLS_ALLOW_BRANCH_RESUME; bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-ahead-no \"$ws4_wt\" main"
 
 # Case 5 — ahead WITH opt-in: same setup as Case 4, env var set → rc=0,
 # helper attaches worktree to existing branch (no -b flag).
@@ -385,7 +391,7 @@ expect_script_exit \
   "worktree-add-safe Case 5 (ahead + opt-in): rc=0, attaches to existing branch" \
   0 \
   "resuming on existing branch canary/ws-ahead-yes" \
-  bash -c "cd \"$ws5_primary\" && ZSKILLS_ALLOW_BRANCH_RESUME=1 bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-ahead-yes \"$ws5_wt\" main"
+  bash -c "cd \"$ws5_primary\" && ZSKILLS_ALLOW_BRANCH_RESUME=1 bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-ahead-yes \"$ws5_wt\" main"
 
 # Case 6 — worktree path already exists (caller bug): dir pre-created →
 # rc=2 with "caller must handle" error, no worktree registered.
@@ -397,7 +403,7 @@ expect_script_exit \
   "worktree-add-safe Case 6 (path exists, caller bug): rc=2 with caller-must-handle" \
   2 \
   "caller must handle resume before invoking this helper" \
-  bash -c "cd \"$ws6_primary\" && bash \"$REPO_ROOT/scripts/worktree-add-safe.sh\" canary/ws-exists \"$ws6_wt\" main"
+  bash -c "cd \"$ws6_primary\" && bash \"$REPO_ROOT/skills/create-worktree/scripts/worktree-add-safe.sh\" canary/ws-exists \"$ws6_wt\" main"
 
 # ---------------------------------------------------------------------------
 # Phase 3 — post-run-invariants.sh reproducers
@@ -407,7 +413,7 @@ expect_script_exit \
 # a given invariant. MAIN_ROOT is resolved via `git rev-parse
 # --git-common-dir`, so every invocation subshell-cd's into the fixture's
 # primary repo first.
-INVARIANTS_SCRIPT="$REPO_ROOT/scripts/post-run-invariants.sh"
+INVARIANTS_SCRIPT="$REPO_ROOT/skills/run-plan/scripts/post-run-invariants.sh"
 
 section "Invariant #1: worktree on disk (1 case)"
 i1_primary=$(setup_fixture_repo)
@@ -496,9 +502,14 @@ expect_script_exit \
   bash -c "cd \"$i5a_primary\" && bash \"$INVARIANTS_SCRIPT\" --worktree \"\" --branch \"\" --landed-status \"\" --plan-slug canary-5 --plan-file \"\""
 
 # Negative case: create the report, assert rc=0.
+# Path-config migration (Phase 3.11, interpretation A): post-migration
+# the script resolves REPORT_PATH to $ZSKILLS_AUDIT_DIR/plan-<slug>.md,
+# which the helper resolves to .zskills/audit/. The fixture moves to
+# match the new canonical location — this is NOT weakening the test,
+# it's tracking the spec change.
 i5b_primary=$(setup_fixture_repo)
-mkdir -p "$i5b_primary/reports"
-touch "$i5b_primary/reports/plan-canary-5.md"
+mkdir -p "$i5b_primary/.zskills/audit"
+touch "$i5b_primary/.zskills/audit/plan-canary-5.md"
 i5b_out=$(cd "$i5b_primary" && bash "$INVARIANTS_SCRIPT" \
   --worktree "" --branch "" --landed-status "" \
   --plan-slug canary-5 --plan-file "" 2>&1); i5b_rc=$?
@@ -868,7 +879,7 @@ assert_tracking_allow() {
   fi
 }
 
-section "Tracking marker naming (subdir scope) (8 cases)"
+section "Tracking marker naming (subdir scope) (11 cases)"
 
 # Case 1 — Concurrent-same-slug isolation: two pipelines with the same
 # TRACKING_ID (foo) under different orchestrator prefixes (run-plan.foo vs
@@ -887,11 +898,11 @@ assert_tracking_deny \
   "concurrent-same-slug: run-plan.foo cannot see draft-plan.foo fulfillment" \
   "$tn1_out" "verify-changes.foo"
 
-# Case 2 — Glob-special chars sanitized by scripts/sanitize-pipeline-id.sh
+# Case 2 — Glob-special chars sanitized by skills/create-worktree/scripts/sanitize-pipeline-id.sh
 # BEFORE they reach disk. Verify the sanitizer collapses *, ?, [, ], and
 # spaces into '_' so writers never persist glob-special basenames.
 tn2_raw='has space*?[abc]'
-tn2_sanitized=$(bash "$REPO_ROOT/scripts/sanitize-pipeline-id.sh" "$tn2_raw")
+tn2_sanitized=$(bash "$REPO_ROOT/skills/create-worktree/scripts/sanitize-pipeline-id.sh" "$tn2_raw")
 # Expected: space→_, *→_, ?→_, [→_, a→a, b→b, c→c, ]→_
 tn2_want='has_space___abc_'
 if [ "$tn2_sanitized" = "$tn2_want" ]; then
@@ -985,6 +996,59 @@ assert_tracking_allow \
   "meta.* prefix: metadata files do not match requires.* glob, no enforcement fires" \
   "$tn8_out"
 
+# Case 9 — block-diagram delegation pair (add-block ↔ add-example).
+# add-block (parent) writes requires.add-example.${BLOCK_SLUG};
+# add-example (child) writes fulfilled.add-example.${NAME_SLUG} from
+# the same worktree. Both must land in the parent's $PIPELINE_ID
+# subdir for the hook's pair-matching gate to resolve. Verifies the
+# post-catchup layout. Fixture YAML matches the writer shape from
+# Phase 1.
+tn9_repo=$(setup_tracking_fixture)
+mkdir -p "$tn9_repo/.zskills/tracking/add-block.Gain"
+printf 'skill: add-example\nparent: add-block\nblock: Gain\ndate: 2026-04-26T10:00:00-04:00\n' \
+  > "$tn9_repo/.zskills/tracking/add-block.Gain/requires.add-example.Gain"
+printf 'skill: add-example\nname: Gain\nstatus: completed\ndate: 2026-04-26T10:05:00-04:00\n' \
+  > "$tn9_repo/.zskills/tracking/add-block.Gain/fulfilled.add-example.Gain"
+printf 'add-block.Gain\n' > "$tn9_repo/.zskills-tracked"
+tn9_out=$(run_tracking_hook "$tn9_repo")
+assert_tracking_allow \
+  "block-diagram delegation pair: requires + fulfilled co-located in PIPELINE_ID subdir → allow" \
+  "$tn9_out"
+
+# Case 10 — block-diagram missing fulfillment: parent's requires marker
+# is present but no fulfilled.add-example.<slug> → hook must block.
+# Confirms the gate actually fires when the pair is incomplete.
+tn10_repo=$(setup_tracking_fixture)
+mkdir -p "$tn10_repo/.zskills/tracking/add-block.Integrator"
+printf 'skill: add-example\nparent: add-block\nblock: Integrator\ndate: 2026-04-26T10:00:00-04:00\n' \
+  > "$tn10_repo/.zskills/tracking/add-block.Integrator/requires.add-example.Integrator"
+printf 'add-block.Integrator\n' > "$tn10_repo/.zskills-tracked"
+tn10_out=$(run_tracking_hook "$tn10_repo")
+assert_tracking_deny \
+  "block-diagram missing fulfillment: requires.add-example.Integrator unfulfilled → deny" \
+  "$tn10_out" "add-example.Integrator"
+
+# Case 11 — cross-name isolation: pipeline add-block.Gain has its
+# requires fulfilled, but a sibling add-block.Integrator pipeline
+# exists with an unfulfilled requires. The active pipeline (Gain)
+# must NOT be blocked by Integrator's unmet requirement (subdir
+# scoping). Mirrors fix-issues sprint isolation (case 7) for the
+# block-diagram namespace.
+tn11_repo=$(setup_tracking_fixture)
+mkdir -p "$tn11_repo/.zskills/tracking/add-block.Gain"
+mkdir -p "$tn11_repo/.zskills/tracking/add-block.Integrator"
+printf 'skill: add-example\nparent: add-block\nblock: Gain\ndate: 2026-04-26T10:00:00-04:00\n' \
+  > "$tn11_repo/.zskills/tracking/add-block.Gain/requires.add-example.Gain"
+printf 'skill: add-example\nname: Gain\nstatus: completed\ndate: 2026-04-26T10:05:00-04:00\n' \
+  > "$tn11_repo/.zskills/tracking/add-block.Gain/fulfilled.add-example.Gain"
+printf 'skill: add-example\nparent: add-block\nblock: Integrator\ndate: 2026-04-26T11:00:00-04:00\n' \
+  > "$tn11_repo/.zskills/tracking/add-block.Integrator/requires.add-example.Integrator"
+printf 'add-block.Gain\n' > "$tn11_repo/.zskills-tracked"
+tn11_out=$(run_tracking_hook "$tn11_repo")
+assert_tracking_allow \
+  "block-diagram cross-name isolation: Gain not blocked by Integrator's unmet requires" \
+  "$tn11_out"
+
 # --- Phase 5: /commit reviewer prompt + Phase 7 anti-stash discipline ---
 
 expect_grep_F_hit() {
@@ -1045,7 +1109,15 @@ expect_grep_F_hit "phase-7: 'Do NOT stash' present"              "$COMMIT_SKILL"
 expect_grep_F_hit "phase-7: 'try-without-stash' present"         "$COMMIT_SKILL" 'try-without-stash'
 
 section "/commit Key Rules: stash prohibition (2 cases)"
-expect_grep_count_at_least "key-rules: 'Do NOT stash' appears >= 2" "$COMMIT_SKILL" 'Do NOT stash' 2
+# Post-RESTRUCTURE (2026-04-19): count across skills/commit/**/*.md — the
+# 'Do NOT stash' rule text now lives in modes/land.md (extracted from the
+# original Phase 7 body) plus SKILL.md Key Rules section.
+COMMIT_STASH_COUNT=$(find "$REPO_ROOT/skills/commit" -name '*.md' -exec grep -cF -- 'Do NOT stash' {} + | awk -F: '{s+=$2} END{print s}')
+if [ "$COMMIT_STASH_COUNT" -ge 2 ]; then
+  pass "key-rules: 'Do NOT stash' appears >= 2 (count: $COMMIT_STASH_COUNT across skills/commit/**/*.md)"
+else
+  fail "key-rules: 'Do NOT stash' appears >= 2 (count: $COMMIT_STASH_COUNT < 2) across skills/commit/**/*.md"
+fi
 expect_grep_count_at_least "key-rules: 'hook blocks' appears >= 1"  "$COMMIT_SKILL" 'hook blocks'  1
 
 echo

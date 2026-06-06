@@ -17,6 +17,11 @@
       "description": "IANA timezone for timestamps in reports and markers. Example: America/New_York",
       "default": "America/New_York"
     },
+    "zskills_version": {
+      "type": "string",
+      "default": "",
+      "description": "Installed zskills version fingerprint, formatted as YYYY.MM.D+<hash>. Written by /update-zskills install/update; read by /briefing's 'Z Skills Update Check' to compare against the source repo's latest release tag. Optional — when empty, the briefing falls back to '(unknown)'."
+    },
     "execution": {
       "type": "object",
       "description": "Controls how agent work reaches main.",
@@ -36,6 +41,61 @@
           "type": "string",
           "default": "feat/",
           "description": "Prefix for branch names in PR mode. Examples: 'feat/', 'agent/', '' (empty = no prefix)."
+        },
+        "worktree_root": {
+          "type": "string",
+          "default": "/tmp",
+          "description": "Parent directory under which scripts/create-worktree.sh places new worktrees. Each worktree lands at '<worktree_root>/<project>[-<prefix>]-<slug>'. Default /tmp keeps ephemeral work off the repo's filesystem.",
+          "examples": ["/tmp", "/var/tmp", "/home/vscode/worktrees"]
+        },
+        "max_concurrent_worktrees": {
+          "type": "integer",
+          "default": 3,
+          "minimum": 1,
+          "description": "Sprint-wide cap on the number of live `fix/issue-*` worktrees `/fix-issues` keeps active concurrently. Distinct from the hardcoded per-message dispatch I/O contention cap (also 3, which prevents simultaneous 9p git-checkout stalls). This cap bounds AGGREGATE live worktrees throughout a sprint — by mid-sprint a /fix-issues N with N>cap would otherwise have all N worktrees alive concurrently (each running tests, a verifier, and a CI workflow), which can OOM/stall resource-constrained dev containers. When the live count is at or above this cap, the sprint defers new dispatches and waits for cron to retry after prior worktrees have landed. Raise above 3 only on hosts with ample CPU/memory/disk."
+        },
+        "dashboard_completed_days": {
+          "type": "integer",
+          "default": 14,
+          "minimum": 1,
+          "description": "Dashboard Completed-window size in days. Plans with `completed:` frontmatter within this window AND issues with `closedAt` within this window render in the new Completed sub-column beneath the Plans / Issues panels. Default 14. Widen for low-velocity repos to surface a longer history; narrow for high-velocity repos to keep the sub-column scannable."
+        },
+        "dashboard_completed_limit": {
+          "type": "integer",
+          "default": 500,
+          "minimum": 1,
+          "description": "Maximum number of closed issues fetched per snapshot for the dashboard Completed sub-column. The bounded `gh issue list --state closed --search 'closed:>=YYYY-MM-DD' --limit $LIMIT` call caps wire-transfer + render cost regardless of window size. Default 500 (empirically anchored: this repo had 150 closed issues in a 14-day window 2026-05-22; original 100-limit silently truncated 50). Raise on high-velocity repos to avoid truncation; the dashboard surfaces a banner via `snapshot.flags.closed_issues_truncated` when the fetch saturates the limit."
+        }
+      }
+    },
+    "commit": {
+      "type": "object",
+      "description": "Commit metadata written by agent-authored commits.",
+      "properties": {
+        "co_author": {
+          "type": "string",
+          "description": "Co-Authored-By trailer line written by /commit when an agent authored the change.",
+          "default": "Claude Opus 4.7 (1M context) <noreply@anthropic.com>"
+        }
+      }
+    },
+    "cleanup": {
+      "type": "object",
+      "description": "Per-project cleanup configuration for /cleanup-merged.",
+      "properties": {
+        "long_running_patterns": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "DEPRECATED: Replaced by protected_branches. Branch-name glob patterns that /cleanup-merged treats as KEEP regardless of merge / push state. Empty by default. Matched via bash glob semantics (NOT regex).",
+          "examples": [["docs/run-order-guide", "release/*"]]
+        },
+        "protected_branches": {
+          "type": "array",
+          "items": { "type": "string" },
+          "default": [],
+          "description": "Branch names that /cleanup-merged should never delete. Preview marks these as PROTECTED (config) and apply skips them automatically. Exact match (not glob).",
+          "examples": [["docs/run-order-guide"]]
         }
       }
     },
@@ -71,9 +131,10 @@
           "type": "string",
           "description": "Command to start the dev server. Example: npm start"
         },
-        "port_script": {
-          "type": "string",
-          "description": "Script that outputs the dev server port. Example: scripts/port.sh"
+        "default_port": {
+          "type": "integer",
+          "default": 8080,
+          "description": "Default dev server port for the main repo; worktrees get a hash-derived port in 9000-60000."
         },
         "main_repo_path": {
           "type": "string",
@@ -92,6 +153,37 @@
         "auth_bypass": {
           "type": "string",
           "description": "JavaScript to execute for auth bypass during manual testing. Example: localStorage.setItem('token', 'test')"
+        }
+      }
+    },
+    "logging": {
+      "type": "object",
+      "description": "Session-logging configuration for the Stop / SubagentStop / PermissionRequest hooks (hooks/log-session-stop.sh, hooks/log-permission-request.sh).",
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Master toggle for session logging. Default false — session logging is OFF unless the consumer opts in. When true, the Stop/SubagentStop hook re-renders each session transcript to per-session markdown and the PermissionRequest hook appends a per-session permission sidecar. When false or absent, BOTH hooks no-op immediately (exit 0, no files written)."
+        },
+        "dir": {
+          "type": "string",
+          "default": "",
+          "description": "Override BASE directory for session logs. Composition precedence used by both hooks AND skills/update-zskills/scripts/session-logs.sh: ZSKILLS_LOG_DIR env > logging.dir (this field) > the per-OS cache base (Linux ${XDG_CACHE_HOME:-~/.cache}/zskills-session-logs, macOS ~/Library/Caches/zskills-session-logs, Windows %LOCALAPPDATA%\\zskills-session-logs). The resolved base is then composed with the optional <repo>/<user> segments (see include_repo / include_user). Empty (default) falls through to the per-OS cache base."
+        },
+        "include_repo": {
+          "type": "boolean",
+          "default": true,
+          "description": "When true (default), append a sanitized <repo> segment (the project-dir basename) to the resolved base, so a shared mount keeps each repo's logs in its own subdirectory: <base>/<repo>/... With the default cache base this preserves today's exact path. Set false to write flat to <base>/..."
+        },
+        "include_user": {
+          "type": "boolean",
+          "default": false,
+          "description": "When true, append a sanitized <user> segment after the <repo> segment: <base>/[<repo>]/<user>/... The user identity is resolved at RUNTIME (never stored in the committed config): ZSKILLS_LOG_USER env > git config user.email > getpass.getuser() > 'unknown'. Useful on a shared mount written by multiple developers."
+        },
+        "file_mode": {
+          "type": "string",
+          "default": "0600",
+          "description": "POSIX octal mode for created log files + permission sidecars (default 0600, owner-only — logs may contain credentials a user cat-ed, so relaxing this is an explicit per-deployment opt-in). The directory mode is DERIVED by adding a search/exec bit to every read/write triad (0660->0770, 0640->0750, 0600->0700). POSIX-only: on Windows this is a no-op (os.umask is effectively a no-op; NTFS/SMB use ACLs). zskills sets mode bits only; group ownership/inheritance is the admin's job (chgrp -R <group> <dir> && chmod -R g+rws <dir>). The local registry stays 0600 regardless."
         }
       }
     },
@@ -122,6 +214,25 @@
           "default": "auto",
           "description": "Minimum model for subagent dispatch, enforced by the block-agents.sh hook. Accepts either a literal model string (e.g., 'claude-opus-4-6', 'claude-sonnet-4-6', 'claude-haiku-4-5') or the sentinel 'auto' / 'inherit' which resolves at dispatch time to the current session's model (from the transcript). Recommended: 'auto' — your session's model becomes the floor automatically, so subagents can never silently downgrade. Ordinal comparison: haiku=1 < sonnet=2 < opus=3; unknown model families pass (future-proofing for new Claude releases).",
           "examples": ["auto", "claude-opus-4-6", "claude-sonnet-4-6"]
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Output-path overrides for zskills-managed files. Distinct from `testing.output_file` (which configures test-result capture). Absent keys fall back to legacy `plans/` (NOT to the documented defaults). Set explicitly via /update-zskills --migrate-paths.",
+      "properties": {
+        "plans_dir": {
+          "type": "string",
+          "description": "Directory for Tier-1 user-curated plans (<NAME>_PLAN.md). Documented default: docs/plans. Absent → legacy plans/. Resolved as: absolute (starts with /) used as-is; everything else joined with project root. Distinct from testing.output_file. Note: PLAN_INDEX.md is regenerated and lives in .zskills/audit/ (Tier 2), not in plans_dir."
+        },
+        "issues_dir": {
+          "type": "string",
+          "description": "Directory for issue trackers (ISSUES_PLAN.md, BUILD_ISSUES.md, DOC_ISSUES.md, QE_ISSUES.md). Documented default: docs/issues. Absent → legacy plans/. Same resolution rules as plans_dir. Distinct from testing.output_file."
+        },
+        "reports_dir": {
+          "type": "string",
+          "description": "Directory for agent-written work-trail reports: /run-plan plan-{slug}.md, /verify-changes verify-{name}.md, /fix-issues SPRINT_REPORT.md. Documented default: docs/reports. Absent → legacy .zskills/audit (silent back-compat for pre-migration consumers). Same resolution rules as plans_dir/issues_dir. Distinct from $ZSKILLS_AUDIT_DIR (briefing daily files, work-on-plans state, debug dumps — still hardcoded at .zskills/audit and gitignored)."
         }
       }
     }

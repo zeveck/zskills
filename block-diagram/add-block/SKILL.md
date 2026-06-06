@@ -1,9 +1,10 @@
 ---
 name: add-block
 description: >-
-  Step-by-step guide for adding new block types. Use when the user asks
-  to "add a block", "create a new block", "implement a block", or mentions
-  adding a block type to the library.
+  Step-by-step guide for adding new block types. Use when the user asks to
+  "add a block", "create a new block", or "implement a block".
+metadata:
+  version: "2026.06.03+7e9a7b"
 ---
 
 # Adding Block Types
@@ -11,8 +12,47 @@ description: >-
 Every new block must complete all steps (0–12). Steps 0–10 are the
 implementation workflow. Steps 11–12 are verification and landing.
 
-**All implementation happens in a worktree.** Dispatch the implementation
-agent with `isolation: "worktree"`. Include the verbatim plan text and the
+**All implementation happens in a pre-created worktree.** Before dispatching
+the implementation agent, the orchestrator front-runs the shared
+`ensure-worktree.sh` gate, which handles pre-flight (`prune`/`fetch`/
+`ff-merge` against `main`), the underlying safe `git worktree add`, and an
+atomic `.zskills-tracked` write from `--pipeline-id`. No manual
+`.zskills-tracked` write is needed.
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+TOPLEVEL=$(git rev-parse --show-toplevel)
+HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/ensure-worktree.sh"
+if [ ! -x "$HELPER" ]; then
+  echo "add-block: ensure-worktree.sh missing at $HELPER — run /update-zskills to repair" >&2
+  exit 11
+fi
+WT_PATH=$(bash "$HELPER" \
+  --prefix add-block \
+  --pipeline-id "add-block.${BLOCK_NAME}" \
+  --purpose "add-block; block=${BLOCK_NAME}" \
+  "${BLOCK_NAME}")
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "ensure-worktree failed (rc=$RC) for /add-block" >&2
+  exit "$RC"
+fi
+if [ -n "$WT_PATH" ]; then
+  cd "$WT_PATH" || { echo "add-block: cd $WT_PATH failed" >&2; exit 1; }
+  export ZSKILLS_PATHS_ROOT="$WT_PATH"  # R3-1 — re-anchor downstream path resolution
+fi
+```
+
+Then dispatch the implementation agent **WITHOUT** `isolation: "worktree"`
+— the worktree already exists. The agent prompt MUST start with
+`FIRST: cd $WORKTREE_PATH` as a mandatory first action; without that, the
+agent starts in the main repo. Include the verbatim plan text and the
 worktree test recipe in the agent prompt:
 
 > **Worktree test recipe:**
@@ -36,18 +76,65 @@ When adding **multiple blocks at once**, change the step ordering:
 
 Do NOT do step 7 per-block when batching. Defer it until all blocks are implemented and tested.
 
+**Worktree pipeline-id in batch mode:** All grouped blocks share one worktree.
+Use the **first** block name from the user's invocation as the `${BLOCK_NAME}`
+slug for the orchestrator's `ensure-worktree.sh` call (mirrors fix-issues's
+"lowest issue number" convention for grouped issues).
+
+---
+
+## Tracking setup
+
+Before any tracking-marker writes (Step 6 onward), resolve `PIPELINE_ID`
+and `BLOCK_SLUG` once. Both the orchestrator (which dispatches the
+implementation sub-agent) and the in-worktree implementation sub-agent
+run this block; the sanitizer is deterministic so both yield the same
+PIPELINE_ID and BLOCK_SLUG given the same `$BLOCK_NAME`.
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+# 3-tier PIPELINE_ID resolution: env → worktree .zskills-tracked
+# (parent's PIPELINE_ID inherited via the worktree file written by
+# ensure-worktree.sh --pipeline-id) → fallback synthesized id.
+PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-}"
+if [ -z "$PIPELINE_ID" ] && [ -f ".zskills-tracked" ]; then
+  PIPELINE_ID=$(tr -d '[:space:]' < ".zskills-tracked")
+fi
+: "${PIPELINE_ID:=add-block.${BLOCK_NAME}}"
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+# Sanitised per-marker suffix slug — pairs with add-example's NAME_SLUG.
+BLOCK_SLUG=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$BLOCK_NAME")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
+```
+
+Tier-1 (env) covers cron-fired top-level turns. Tier-2 (`.zskills-tracked`)
+is the path that fires in practice for `/add-block`'s normal flow, since
+the preamble dispatches through `ensure-worktree.sh --pipeline-id`. Tier-3
+(`add-block.${BLOCK_NAME}` synthesized) covers truly standalone direct
+invocations.
+
+Marker basenames use `${BLOCK_SLUG}` on disk; user-facing prose and echo
+messages keep `${BLOCK_NAME}` for legibility.
+
 ---
 
 ## Step 0 — Pre-flight: Check for a Plan
 
-Look in `plans/blocks/{category}/` for an existing plan file for this block.
+Look in `$ZSKILLS_PLANS_DIR/blocks/{category}/` for an existing plan file for this block.
 
 - **If a plan exists:** read it and use it as the specification.
 - **If no plan exists:** STOP implementation. Spawn an Explore agent to research the block thoroughly — reference documentation, textbooks, behavior, edge cases, parameter semantics — and write a plan file before proceeding.
 
 ### Plan file convention
 
-- **Path:** `plans/blocks/{category}/{number}-{block-name}.md`
+- **Path:** `$ZSKILLS_PLANS_DIR/blocks/{category}/{number}-{block-name}.md`
 - **Numbering:** check the highest existing number across all categories and increment
 - **9 required sections:**
   1. Overview (block number, category, purpose)
@@ -60,7 +147,7 @@ Look in `plans/blocks/{category}/` for an existing plan file for this block.
   8. UI Representation (icon, port layout, label, display)
   9. Implementation Notes (data model JSON, key methods, test cases)
 
-Reference: `plans/blocks/math/12-gain.md` or `plans/blocks/continuous/34-integrator.md` for format.
+Reference: `$ZSKILLS_PLANS_DIR/blocks/math/12-gain.md` or `$ZSKILLS_PLANS_DIR/blocks/continuous/34-integrator.md` for format.
 
 ---
 
@@ -252,7 +339,7 @@ Name: {
 
 Do NOT write the documentation yourself. Instead, create tracking issues for the docs work.
 
-If `plans/DOC_ISSUES.md` does not exist, create it first using `plans/BUILD_ISSUES.md` as a format reference (summary table at top, entries with GitHub issue cross-references). Use D-numbering: D1, D2, D3...
+If `$ZSKILLS_ISSUES_DIR/DOC_ISSUES.md` does not exist, create it first using `$ZSKILLS_ISSUES_DIR/BUILD_ISSUES.md` as a format reference (summary table at top, entries with GitHub issue cross-references). Use D-numbering: D1, D2, D3...
 
 ### For each new block
 
@@ -263,7 +350,7 @@ If `plans/DOC_ISSUES.md` does not exist, create it first using `plans/BUILD_ISSU
      --label "documentation"
    ```
 
-2. **Add an entry to `plans/DOC_ISSUES.md`:**
+2. **Add an entry to `$ZSKILLS_ISSUES_DIR/DOC_ISSUES.md`:**
    ```markdown
    ### D{next_number}: BlockName block reference
 
@@ -285,11 +372,11 @@ If `plans/DOC_ISSUES.md` does not exist, create it first using `plans/BUILD_ISSU
      --label "documentation"
    ```
 
-2. **Add an entry to `plans/DOC_ISSUES.md`** following the same format.
+2. **Add an entry to `$ZSKILLS_ISSUES_DIR/DOC_ISSUES.md`** following the same format.
 
-### DOC_ISSUES.md convention
+### Issue tracker convention (e.g., `DOC_ISSUES`)
 
-- **Path:** `plans/DOC_ISSUES.md`
+- **Path:** `$ZSKILLS_ISSUES_DIR/DOC_ISSUES.md`
 - **Numbering:** D1, D2, D3... — check existing entries and increment
 
 ---
@@ -340,7 +427,17 @@ describe('NameBlock', () => {
 ### Run tests
 
 ```bash
-npm run test:all
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+if [ -z "$FULL_TEST_CMD" ]; then
+  echo "ERROR: testing.full_cmd not configured. Run /update-zskills." >&2
+  exit 1
+fi
+$FULL_TEST_CMD
 ```
 
 All existing tests must continue to pass (unit, E2E, and codegen suites).
@@ -349,10 +446,15 @@ All existing tests must continue to pass (unit, E2E, and codegen suites).
 
 After Step 6 tests pass:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-mkdir -p "$MAIN_ROOT/.zskills/tracking"
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.tests"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.tests"
 ```
 
 In batch mode, each block gets its own tracking marker keyed by BlockName.
@@ -363,20 +465,23 @@ In batch mode, each block gets its own tracking marker keyed by BlockName.
 
 ### Pre-example delegation
 
-Before invoking `/add-example`, create a delegation requirement marker:
+Before invoking `/add-example`, create a delegation requirement marker.
+In batch mode, `BLOCK_NAME` is the aggregate (e.g., `math-batch` or the
+first-block name — same convention as the worktree's `--pipeline-id`).
+This single `requires` marker pairs with the single `/add-example`
+invocation that follows; do NOT loop per-block.
+
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-mkdir -p "$MAIN_ROOT/.zskills/tracking"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'skill: add-example\nparent: add-block\nblock: %s\ndate: %s\n' \
-  "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/requires.add-example.${BLOCK_NAME}"
-```
-
-Before dispatching any agent to a worktree, write the pipeline ID:
-
-```bash
-printf '%s\n' "add-block.${BLOCK_NAME}" > "<worktree-path>/.zskills-tracked"
-printf '%s\n' "add-block.${BLOCK_NAME}" > "$MAIN_ROOT/.zskills-tracked"
+  "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/requires.add-example.${BLOCK_SLUG}"
 ```
 
 Use the `/add-example` skill to create an example model for this block
@@ -385,6 +490,22 @@ Use the `/add-example` skill to create an example model for this block
 ```
 /add-example <block-type(s)> [concept hint]
 ```
+
+**Delegation contract — NAME == BLOCK_NAME.** When invoking
+`/add-example`, pass the `<block-type(s)>` argument verbatim as both the
+displayed argument AND the `$NAME` variable the sub-skill will see. In
+single-block mode this is `$BLOCK_NAME`; in batch mode it is the same
+comma-separated list (or aggregate slug — first-block name or
+`<category>-batch`) you used for the worktree's `--pipeline-id` (see
+Batch Mode above). The sanitizer is deterministic, so identical input on
+both sides yields identical `BLOCK_SLUG` / `NAME_SLUG` and the basenames
+pair-match.
+
+Example: `BLOCK_NAME="My Block"` → `BLOCK_SLUG=My_Block`; the
+`/add-example "My Block"` call sees `NAME=My Block` →
+`NAME_SLUG=My_Block`. Both sides write `requires.add-example.My_Block`
+and `fulfilled.add-example.My_Block` under the same `add-block.My_Block/`
+subdir.
 
 In batch mode, invoke `/add-example` once after all blocks are implemented,
 passing all block types as a comma-separated list. One model that showcases
@@ -398,17 +519,30 @@ unit tests with value assertions, browser verification, and screenshots.
 
 After `/add-example` completes:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.example"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.example"
 ```
 
 If the example was deferred (batch mode, will be done later), create the
 deferred marker instead with the reason:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'block: %s\ndeferred: true\nreason: batch mode — example deferred until all blocks implemented\ndate: %s\n' \
-  "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.example-deferred"
+  "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.example-deferred"
 ```
 
 ---
@@ -469,9 +603,9 @@ Add the block to the runtime if feasible:
 2. Implement the block logic in the appropriate category file
 3. Run `cargo test` in `runtime/` to verify
 
-If runtime support cannot be added now, file a `BUILD_ISSUES.md` entry (same
-format as the codegen deferral below) noting it's a **runtime gap**, not a
-codegen gap.
+If runtime support cannot be added now, file a build-issues entry (in
+`$ZSKILLS_ISSUES_DIR/BUILD_ISSUES`, same format as the codegen deferral
+below) noting it's a **runtime gap**, not a codegen gap.
 
 ### Verify
 
@@ -483,14 +617,20 @@ handled by `/add-example` (Step 7), not here.
 
 After codegen is implemented:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.codegen"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.codegen"
 ```
 
 ### If Rust codegen cannot be implemented now
 
-Create a GitHub issue and add an entry to `plans/BUILD_ISSUES.md` following the existing format. Check the file first to find the highest R-number and increment it.
+Create a GitHub issue and add an entry to `$ZSKILLS_ISSUES_DIR/BUILD_ISSUES.md` following the existing format. Check the file first to find the highest R-number and increment it.
 
 ```markdown
 ### R{next_number}: {Title}
@@ -507,10 +647,16 @@ Create a GitHub issue and add an entry to `plans/BUILD_ISSUES.md` following the 
 
 After deferring codegen, create the deferred marker with the GitHub issue number:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'block: %s\ndeferred: true\nissue: #%s\ndate: %s\n' \
-  "$BLOCK_NAME" "$ISSUE_NUMBER" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.codegen-deferred"
+  "$BLOCK_NAME" "$ISSUE_NUMBER" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.codegen-deferred"
 ```
 
 ---
@@ -539,16 +685,22 @@ Use the `/manual-testing` skill with `playwright-cli` to verify the block works 
 
 After Step 9 manual testing completes:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.manual-test"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.manual-test"
 ```
 
 ---
 
 ## Step 10 — Completion Report
 
-Write `reports/new-blocks-{slug}.md` where `{slug}` is derived from the
+Write `$ZSKILLS_AUDIT_DIR/new-blocks-{slug}.md` where `{slug}` is derived from the
 block name(s) (e.g., `new-blocks-resistor`, `new-blocks-math-batch`).
 APPEND if the file exists — never overwrite.
 
@@ -587,8 +739,9 @@ Command: `npm run test:all`
 Suites: unit N pass, E2E N pass, codegen N pass
 ```
 
-After writing, regenerate `NEW_BLOCKS_REPORT.md` in the repo root as an
-index of all new-blocks reports (same pattern as PLAN_REPORT.md).
+After writing, regenerate `$ZSKILLS_AUDIT_DIR/NEW_BLOCKS_REPORT.md` (resolved
+via `.claude/skills/update-zskills/scripts/zskills-paths.sh`) as an
+index of all new-blocks reports (same pattern as the plan-report index).
 
 ---
 
@@ -602,11 +755,10 @@ for EACH block added. Fix any failures — do not "note" them as gaps.
 Before running the self-audit checklist, verify tracking files exist for
 critical steps. If any are missing, go back and complete the step:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 # All four must exist (or their -deferred variant)
 for marker in tests example codegen manual-test; do
-  if [ ! -f "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.${marker}" ] && \
-     [ ! -f "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.${marker}-deferred" ]; then
+  if [ ! -f "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.${marker}" ] && \
+     [ ! -f "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.${marker}-deferred" ]; then
     echo "MISSING: step.add-block.${BLOCK_NAME}.${marker} — go back and complete this step"
   fi
 done
@@ -618,7 +770,19 @@ variants) exist.
 
 ### Self-audit checklist
 
+<!-- allow-hardcoded: (^|[^A-Za-z0-9_])BUILD_ISSUES\.md reason: filename basename suffixed onto $ZSKILLS_ISSUES_DIR (resolved via zskills-paths.sh); the basename token remains literal so the regex still flags the /BUILD_ISSUES.md tail (mirrors skills/fix-issues/SKILL.md:1050 exemption for ISSUES_PLAN.md) -->
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+if [ -z "$FULL_TEST_CMD" ]; then
+  echo "ERROR: testing.full_cmd not configured. Run /update-zskills." >&2
+  exit 1
+fi
+
 # 1. Block registered?
 grep "type: 'BlockType'" src/library/block-registry.js
 
@@ -642,10 +806,10 @@ grep -rl '"BlockType"' examples/ || echo "NO EXAMPLE FOUND"
 
 # 8. Runtime support OR tracking issue? (Rust uses double quotes)
 grep '"BlockType"' runtime/src/blocks/mod.rs || \
-grep "BlockType" plans/BUILD_ISSUES.md
+grep "BlockType" $ZSKILLS_ISSUES_DIR/BUILD_ISSUES.md
 
 # 9. Tests pass?
-npm run test:all
+$FULL_TEST_CMD
 ```
 
 If ANY check returns nothing (except #4 which is conditional and #8 which
@@ -657,9 +821,15 @@ noted" instead of failing. These checks prevent that.
 
 After the self-audit checklist passes:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.self-audit"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.self-audit"
 ```
 
 ---
@@ -670,10 +840,16 @@ printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -I
 
 Before dispatching the verification agent, create a delegation requirement:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'skill: verify-changes\nparent: add-block\nblock: %s\ndate: %s\n' \
-  "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/requires.verify-changes.${BLOCK_NAME}"
+  "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/requires.verify-changes.${BLOCK_SLUG}"
 ```
 
 ### Dispatch protocol
@@ -694,9 +870,12 @@ verification is single-context self-review — flag this clearly in the
 verification report so the user knows what kind of verification they got.
 
 Dispatch a verification agent (or run inline per the dispatch protocol
-above) targeting the worktree. The agent that implemented the blocks must
-NOT verify them — either dispatch a fresh subagent or, if running inline,
-ensure your current context is distinct from the implementer's.
+above) targeting the worktree, the same way as the implementation agent
+in the preamble: **without** `isolation: "worktree"`, with
+`FIRST: cd $WORKTREE_PATH` as the mandatory first action. The agent that
+implemented the blocks must NOT verify them — either dispatch a fresh
+subagent or, if running inline, ensure your current context is distinct
+from the implementer's.
 
 Give the verification agent:
 - The **worktree path** and **branch name**
@@ -719,9 +898,15 @@ If verification fails: dispatch a fix agent (max 2 fix+verify rounds).
 
 After verification completes:
 ```bash
-MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -Iseconds)" \
-  > "$MAIN_ROOT/.zskills/tracking/step.add-block.${BLOCK_NAME}.verify"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+  > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.add-block.${BLOCK_SLUG}.verify"
 ```
 
 ---
@@ -730,7 +915,7 @@ printf 'block: %s\ncompleted: %s\n' "$BLOCK_NAME" "$(TZ=America/New_York date -I
 
 Cherry-pick worktree commits to main. Same process as `/run-plan` Phase 6:
 
-1. Check `reports/new-blocks-{slug}.md` exists with sign-off items
+1. Check `$ZSKILLS_AUDIT_DIR/new-blocks-{slug}.md` exists with sign-off items
 2. If UI sign-off items have `[ ]` checkboxes: **do NOT auto-land.** Report
    to the user for review.
 3. If no sign-off items or all signed off: cherry-pick to main, run
@@ -759,16 +944,16 @@ Cherry-pick worktree commits to main. Same process as `/run-plan` Phase 6:
 
 | Step | Files |
 |------|-------|
-| 0 | `plans/blocks/{category}/{num}-{name}.md` |
+| 0 | `$ZSKILLS_PLANS_DIR/blocks/{category}/{num}-{name}.md` |
 | 1 | `src/engine/blocks/{category}/{Name}Block.js` |
 | 2 | `src/engine/blocks/register/{category}.js` |
 | 3 | `src/library/block-registry.js`, optionally `src/editor/dynamic-ports.js` |
 | 4 | `src/library/block-explorer-data.js` |
-| 5 | GitHub issues + `plans/DOC_ISSUES.md` |
+| 5 | GitHub issues + `$ZSKILLS_ISSUES_DIR/DOC_ISSUES.md` |
 | 6 | `tests/blocks/{category}.test.js` |
 | 7 | `examples/{model}/`, `src/library/block-explorer-data.js` (EXAMPLE_MODELS) |
-| 8 | `src/codegen/block-emitter.js`, optionally GitHub issue + `plans/BUILD_ISSUES.md` |
+| 8 | `src/codegen/block-emitter.js`, optionally GitHub issue + `$ZSKILLS_ISSUES_DIR/BUILD_ISSUES.md` |
 | 9 | (manual testing — no files) |
-| 10 | `reports/new-blocks-{slug}.md`, `NEW_BLOCKS_REPORT.md` |
+| 10 | `$ZSKILLS_AUDIT_DIR/new-blocks-{slug}.md`, `$ZSKILLS_AUDIT_DIR/NEW_BLOCKS_REPORT.md` |
 | 11 | (verification — no files) |
 | 12 | (landing — cherry-pick to main) |

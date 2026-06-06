@@ -2,10 +2,11 @@
 name: research-and-plan
 argument-hint: "[output FILE] <broad goal description>"
 description: >-
-  Decompose a broad goal into a sequence of executable sub-plans. Researches
-  the domain, identifies sub-problems and dependencies, then produces a
-  meta-plan where each phase delegates to /run-plan.
-  Usage: /research-and-plan [output FILE] <description...>
+  Decompose a broad goal into a sequence of executable sub-plans.
+  Researches the domain, identifies sub-problems and dependencies,
+  produces a meta-plan whose phases each delegate to /run-plan.
+metadata:
+  version: "2026.06.03+9e71b0"
 ---
 
 # /research-and-plan [output FILE] \<description...> — Meta-Plan Decomposer
@@ -16,10 +17,27 @@ are pure delegation — no drafting happens during execution.
 
 **Ultrathink throughout.**
 
+## Preflight — top-level dispatch required
+
+This skill internally dispatches reviewer + devil's-advocate + refiner sub-agents in parallel. It MUST run in a context that has the `Agent` (or `Task`) tool available.
+
+Before doing any other work, verify your tool list contains `Agent` or `Task`. If neither is present, STOP and report:
+
+> ERROR: /research-and-plan requires top-level Agent dispatch capability. This invocation is running as a subagent (no Agent tool — verified by inspecting your tool list). Subagents cannot dispatch sub-subagents (Anthropic design — https://code.claude.com/docs/en/sub-agents).
+>
+> Re-invoke as one of:
+>   - User slash command: `/research-and-plan <description...>`
+>   - Top-level `Skill` tool: `Skill(skill="research-and-plan", args="<description...>")`
+>   - Inline orchestration by a top-level Claude that has `Agent`
+>
+> Do NOT continue. Single-agent inline degradation produces rubber-stamp findings without the adversarial diversity this skill's value depends on. The CLAUDE.md memory anchor `feedback_multi_agent_skills_top_level.md` is the recurring failure mode this preflight catches.
+
+Do not proceed past this preflight without `Agent` access.
+
 ## Arguments
 
 - **output FILE** (optional) — meta-plan output path. Default:
-  `plans/<SLUG>_META.md` (slug from description).
+  `$ZSKILLS_PLANS_DIR/<SLUG>_META.md` (slug from description).
 - **auto** (optional) — skip the decomposition confirmation checkpoint.
   Proceed directly to drafting after decomposition research. Used by
   `/research-and-go` for fully autonomous operation.
@@ -109,53 +127,43 @@ using Agent" or who rationalized "I'll go faster by writing the plan
 directly." Both interpretations are wrong. The result was unreviewed
 plans with 10+ CRITICAL issues each, requiring full restarts.
 
-### Landing mode detection
-
-Before dispatching `/draft-plan` agents, detect whether the original
-goal/description text contains `pr` or `direct` as a distinct word. Use
-the same pattern as Phase 3a, extended with sentence punctuation `.!?`
-since this is prose-like goal text:
-
-```bash
-LANDING_ARG=""
-if [[ "$GOAL" =~ (^|[[:space:]])[pP][rR]($|[[:space:]]|[.!?]) ]]; then
-  LANDING_ARG="pr"
-elif [[ "$GOAL" =~ (^|[[:space:]])[dD][iI][rR][eE][cC][tT]($|[[:space:]]|[.!?]) ]]; then
-  LANDING_ARG="direct"
-fi
-```
-
-Where `$GOAL` is the full description passed to `/research-and-plan`.
-If `LANDING_ARG` is empty, no landing-mode suffix is added to the
-`/draft-plan` invocation. This is a hint for generated plans — it does
-NOT enforce landing behavior. The `/run-plan` argument always takes
-precedence at execution time.
-
 For each sub-problem:
 
-1. Determine the sub-plan output path: `plans/<SLUG>_<N>.md` (or let the
+1. Determine the sub-plan output path: `$ZSKILLS_PLANS_DIR/<SLUG>_<N>.md` (or let the
    user specify).
 2. If research from Step 1 was written to a file, pass that path to the
    `/draft-plan` agent so it has the decomposition context.
-3. Dispatch: `/draft-plan output <path> <sub-problem description>`
-   - **If `LANDING_ARG` is non-empty**, append `. Landing mode: <LANDING_ARG>`
-     to the description so `/draft-plan` can embed the matching hint in
-     the generated plan. Example:
-     `/draft-plan output plans/X.md rounds 2 <description>. Landing mode: pr`
-   - If `LANDING_ARG` is empty, omit the suffix entirely — do NOT pass
-     an empty `Landing mode:` token.
-4. Wait for each `/draft-plan` batch to complete before dispatching the
-   next batch (see parallelism rules below).
+3. Dispatch: `/draft-plan output <path> <sub-problem description>$AUTO_ARG`
+   - **`$AUTO_ARG` propagation.** If `/research-and-plan` itself was
+     invoked with `auto` (i.e. you are running under `/research-and-go`
+     or the user passed `auto` to /research-and-plan), thread that token
+     into every `/draft-plan` dispatch so the child skill's `AUTO_FLAG`
+     detection fires. Resolve once near the argument-detection block:
+     ```bash
+     AUTO_ARG=""
+     if [[ "$ARGUMENTS" =~ (^|[[:space:]])auto($|[[:space:]]) ]]; then
+       AUTO_ARG=" auto"
+     fi
+     ```
+     Then append `$AUTO_ARG` to every `/draft-plan` dispatch string.
+     Without this, `/draft-plan`'s `AUTO_FLAG` stays 0, the child commits
+     in its worktree and never dispatches `/land-pr`, and the sub-plan
+     is stranded on a `draft-plan/<slug>` branch instead of landing on
+     main. (Closure for #648; child-side fix was #581 / PR #642.)
+4. After each `/draft-plan` invocation returns, report progress, then
+   move to the next sub-plan (see serial-dispatch rule below).
 
-**Parallelism and resource limits:** Dispatch at most 3 `/draft-plan`
-agents concurrently. Wait for each batch to complete before the next.
-**While waiting, do NOT draft plans yourself — wait.** The idle time is
-the cost of not melting the container. Past failure: 11 parallel agents
-caused load average 67, 54 test timeouts, and forced a full restart.
+**Serial dispatch — no parallelism.** Invoke `/draft-plan` once per
+sub-problem via the Skill tool. Each invocation runs the full
+multi-round review loop in your context before returning; this is
+intrinsically serial. Report progress between sub-plans. Do not
+Agent-dispatch (subagents lack the Agent tool, breaking `/draft-plan`'s
+internal reviewer + devil's-advocate dispatch — see the Skill-tool MUST
+above).
 
 Draft in dependency order:
-1. Foundation plan first (alone — everything depends on it)
-2. Independent plans in batches of 3
+1. Foundation plan first (everything depends on it)
+2. Independent plans next, one at a time
 3. Dependent plans after their prerequisites complete
 
 Dependent sub-plans must be drafted after their prerequisites so later
@@ -184,7 +192,7 @@ went through `/draft-plan`'s adversarial process. Two checks:
 ### Check 1 — Mechanical (grep)
 
 ```bash
-for plan in plans/<SLUG>_*.md; do
+for plan in "$ZSKILLS_PLANS_DIR"/<SLUG>_*.md; do
   if ! grep -q '## Plan Quality' "$plan" || ! grep -q '### Round History' "$plan"; then
     echo "FAILED: $plan — missing adversarial review signature"
   fi
@@ -215,6 +223,8 @@ must be re-drafted via `/draft-plan` before proceeding.
 review cannot compensate for plans that were never individually reviewed.
 
 ## Step 3 — Cross-Plan Consistency Review (converge until clean)
+
+> Convergence is the **orchestrator's judgment**, not any agent's self-call. Do NOT accept "CONVERGED" or "no issues found" from the reviewer or devil's advocate as authoritative — count substantive findings yourself, and honor the user's rounds budget. Both agents are biased toward declaring their pass complete (the reviewer toward "looks fine," the devil's advocate toward plausibility over truth). This is a recurring failure mode in practice.
 
 After all sub-plans are drafted and verified (Step 2b), review the **full
 set** for cross-plan consistency. Individual sub-plans were reviewed by `/draft-plan`, but
@@ -247,10 +257,17 @@ Verify each fix was applied by reading the sub-plan file after editing.
 
 ### Convergence
 
-Continue rounds until no CRITICAL or MAJOR issues are found. Minor issues
-may be noted for implementation-time resolution. Maximum 3 rounds — if
-still finding MAJOR issues after 3 rounds, the decomposition itself may
-need restructuring. Report to the user.
+The **orchestrator** decides convergence after each round by counting
+substantive findings (CRITICAL or MAJOR severity) across both agents'
+reports — do not rubber-stamp a self-declared "CONVERGED" from either
+agent. Continue rounds until **the orchestrator** confirms no CRITICAL
+or MAJOR issues remain. Honor the user's rounds budget; only short-
+circuit before max rounds when CRITICAL/MAJOR findings are genuinely 0.
+Minor issues may be noted for implementation-time resolution. Maximum
+3 rounds — if still finding MAJOR issues after 3 rounds, the
+decomposition itself may need restructuring. Report to the user.
+
+> **Note: the CRITICAL/MAJOR severity threshold is intentional** divergence from `/draft-plan` Phase 5 and `/refine-plan` Phase 4 (which use a flat "no substantive issues" criterion). `/research-and-plan` decomposes a broad goal into sub-plan stubs, where MINOR sub-plan-stub wording is correctly deferred to subsequent `/draft-plan` runs on each sub-plan. Do not "fix" this to match the other plan skills.
 
 ## Step 4 — Write the Meta-Plan
 
@@ -286,7 +303,7 @@ sub-plans, no `/draft-plan` during execution.
 ### Goal
 Execute the plan for <sub-problem X>.
 
-### Execution: delegate /run-plan plans/<SUB_PLAN_X>.md finish auto
+### Execution: delegate /run-plan $ZSKILLS_PLANS_DIR/<SUB_PLAN_X>.md finish auto
 
 ### Acceptance Criteria
 - [ ] All phases in the sub-plan are marked Done
@@ -330,10 +347,33 @@ meta-plan filename gives a stable, per-run scope):
 ```bash
 # $META_PLAN_PATH is the output path where the meta-plan is (or will be)
 # written — same value used as the `output FILE` argument / default
-# (`plans/<SLUG>_META.md`). Derive a stable slug from it.
+# (`$ZSKILLS_PLANS_DIR/<SLUG>_META.md`). Derive a stable slug from it.
+# Resolve $META_PLAN_PATH from $ARGUMENTS if not already set by the
+# parent skill (`/research-and-go` exports it; standalone invocations
+# parse it from the `output FILE` positional argument or fall back to
+# the canonical default).
+if [ -z "${META_PLAN_PATH:-}" ]; then
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
+  # First `.md` token in $ARGUMENTS is the output path. If absent, fall
+  # back to a timestamped default so the slug computation below produces
+  # a stable, non-empty value rather than fail-closing the sanitiser.
+  META_PLAN_PATH=""
+  for tok in $ARGUMENTS; do
+    case "$tok" in
+      *.md) META_PLAN_PATH="$tok"; break ;;
+    esac
+  done
+  : "${META_PLAN_PATH:=$ZSKILLS_PLANS_DIR/$(date +%Y%m%d-%H%M%S)_META.md}"
+fi
 META_PLAN_SLUG=$(basename "$META_PLAN_PATH" .md | tr '[:upper:]_' '[:lower:]-')
 PIPELINE_ID="research-and-plan.$META_PLAN_SLUG"
-PIPELINE_ID=$(bash scripts/sanitize-pipeline-id.sh "$PIPELINE_ID")
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
 for i in 1 2 ... N; do
   printf 'skill=run-plan\nindex=%d\nrequiredBy=research-and-plan\ncreatedAt=%s\n' "$i" "$(date -Iseconds)" > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/meta.run-plan.$i"
@@ -355,14 +395,16 @@ preserved. Tracking supplements the verification process; it does not replace it
 ### Finalization
 
 1. Write the meta-plan to the output path.
-2. Update `plans/PLAN_INDEX.md` if it exists (add a row to "Ready to Run").
-   If it doesn't exist, suggest `/plans rebuild`.
+2. **Plan index — do not touch.** The plan index is regenerated from
+   source-of-truth by `/plans rebuild` and auto-refreshed by `/plans`
+   Mode: Show when the source has changed. No manual update needed
+   here.
 3. Present the result:
-   > Meta-plan written to `plans/<FILE>.md` with N sub-plans.
+   > Meta-plan written to `$ZSKILLS_PLANS_DIR/<FILE>.md` with N sub-plans.
    > Sub-plans: [list with paths]
    >
-   > Execute with: `/run-plan plans/<FILE>.md`
-   > Or with scheduling: `/run-plan plans/<FILE>.md auto every 4h now`
+   > Execute with: `/run-plan $ZSKILLS_PLANS_DIR/<FILE>.md`
+   > Or with scheduling: `/run-plan $ZSKILLS_PLANS_DIR/<FILE>.md auto every 4h now`
 
 ## Key Rules
 
@@ -376,6 +418,10 @@ preserved. Tracking supplements the verification process; it does not replace it
   knows to refresh.
 - **Adversarial review targets the decomposition.** Individual sub-plans
   get their own review via `/draft-plan`. Step 3 reviews the split itself.
+- **Convergence is the orchestrator's call** based on counted CRITICAL/MAJOR
+  findings across the reviewer + devil's advocate reports, not any agent's
+  self-declaration. Run all budgeted rounds unless CRITICAL/MAJOR findings
+  drop to 0.
 - **Respect constraints.** No external solvers, no bundlers, no
   dependencies without approval. These apply to every sub-plan.
 - **Each sub-plan must be session-completable.** If a sub-plan needs 8+

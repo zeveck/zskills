@@ -1,7 +1,8 @@
 # Z Skills
 
-**18 skills that plan, build, test, fix, and ship** — so one developer
-can run a full engineering team.
+**23 core skills that plan, build, test, fix, and ship** — so one
+developer can run a full engineering team. (21 user-facing slash
+commands, 2 internal helpers, and a battery of safety hooks.)
 
 Z Skills encodes hard-won lessons from real agent failures into reusable
 prompt files. Each skill is a `.claude/skills/<name>/SKILL.md` file that
@@ -10,15 +11,15 @@ that prevents the most common AI agent failure modes: skipping
 verification, weakening tests, deferring hard parts, and shipping broken
 code.
 
-The philosophy is **plan-driven development**: a human writes (or drafts
-with `/draft-plan`) a markdown plan, and `/run-plan` executes it phase by
-phase inside an isolated git worktree, verifying each phase with a fresh
-reviewer agent and landing the result to main (cherry-pick, PR, or
-direct — your choice).
+## Docs
 
-**[View the full presentation](https://zskills.synapticnoise.com/PRESENTATION.html)**
-for the architecture, workflow stages, enforcement model, and war
-stories.
+Read the docs in the **[in-browser docs viewer](https://zskills.synapticnoise.com/docs/#docs/README.md)** or here in the repo.
+
+New users may want to explore **[Installing zskills](https://zskills.synapticnoise.com/docs/#docs/guides/installing-zskills.md)**,
+the **[Workflows guide](https://zskills.synapticnoise.com/docs/#docs/guides/workflows.md)**, or the
+**[Skill reference](https://zskills.synapticnoise.com/docs/#docs/skills/README.md)**.
+
+For a higher level view see **[the ZSkills presentation →](https://zskills.synapticnoise.com/PRESENTATION.html)**.
 
 ## The Skills
 
@@ -28,7 +29,55 @@ stories.
 
 ![Utility and Reference skills](screenshots/skills-utility.png)
 
-## Quick Install
+## Install
+
+By default zskills installs as a Claude Code plugin.
+From inside a Claude Code session in your project:
+
+```
+/plugin marketplace add zeveck/zskills
+/plugin install zs@zskills
+```
+
+Then **restart Claude Code (or `/clear`) so we can finish setup** — the
+SessionStart hook materialises zskills' consumer-side artifacts on the next
+session start (plugins cannot write at install time). Finally, run:
+
+```
+/update-zskills
+```
+
+to confirm the install and check your environment (it reports whether git,
+Python, and gh are present). Until you run it, a one-line greeting on startup
+reminds you.
+
+> **zskills needs git and bash.** Its worktree, commit, and cherry-pick
+> machinery is built on `git`, and its hooks and helper scripts run under
+> `bash`. `/update-zskills` reports whether git (and gh, for PR-mode landing)
+> are present; bash is assumed by every shipped script.
+
+This is **not** a pip/npm package — do not `pip install` or `npm install` it.
+The repo contains prompt files and scripts.
+
+### Plugin vs. direct install
+
+There's a more flexible **direct install** alternative — instead of the plugin,
+it copies the skill source straight into your repo's `.claude/`. Same skills,
+same behavior; the visible differences are the slash prefix and where the source
+lives. Pick **one** — running both at once isn't a supported end-state (run
+`scripts/switch-install-path.sh` to consolidate).
+
+| | Plugin | `/update-zskills` (direct) |
+|---|---|---|
+| Install | `/plugin marketplace add zeveck/zskills`<br>`/plugin install zs@zskills` | clone + copy skills, then `/update-zskills install` |
+| Update | `/plugin marketplace update` | `/update-zskills install` |
+| Slash prefix | `/zs:run-plan`, `/zs:do` | bare `/run-plan`, `/do` |
+| Skill source in your repo | no (plugin-managed) | yes (copied into `.claude/`) |
+
+For more details see
+**[Installing zskills](https://zskills.synapticnoise.com/docs/#docs/guides/installing-zskills.md)**.
+
+### `/update-zskills` install
 
 Tell your agent (copy-paste):
 
@@ -40,11 +89,7 @@ A capable agent will clone the repo, copy the skills into your
 project, and run `/update-zskills` to complete setup. Full manual steps
 are below if you prefer to drive it yourself.
 
-This is **not** a pip/npm package — do not `pip install` or `npm install`
-it. The repo contains prompt files and scripts that get copied into your
-project.
-
-### Steps
+#### Steps
 
 1. **Clone the repo** (if not already cloned):
    ```bash
@@ -54,7 +99,7 @@ project.
 2. **Copy skills** from the clone into your project:
    ```bash
    mkdir -p .claude/skills
-   cp -r /tmp/zskills/skills/*/ .claude/skills/
+   cp -r /tmp/zskills/skills/* .claude/skills/
    ```
 
 3. **Run `/update-zskills`** to complete setup. This is the important
@@ -94,31 +139,29 @@ Running `/update-zskills <preset>` on an already-configured project
 safety hook). Every other config field is preserved. See
 [Landing modes](#landing-modes) for what each preset does.
 
-### Add-ons
-
-To include the block-diagram add-on (3 extra skills):
-
-```bash
-/update-zskills install --with-block-diagram-addons
-```
-
 ### Updating
 
-Run `/update-zskills` anytime — it pulls the latest from the repo,
-updates changed skills, and fills any new gaps. If you have a config
-already, it will not re-prompt.
+- **Plugin:** run `/plugin marketplace update`. The SessionStart hook
+  re-materialises the managed `.claude/` artifacts on next session start.
+- **`/update-zskills` (direct):** run `/update-zskills` anytime — it pulls the
+  latest from the repo, updates changed skills, and fills any new gaps. If
+  you have a config already, it will not re-prompt.
+
+See [`docs/guides/installing-zskills.md`](docs/guides/installing-zskills.md) for the full
+update workflow and version-pinning idiom.
 
 ### Your first plan
 
 Once installed:
 
 ```
-/draft-plan Add a dark-mode toggle to the settings page.
-/run-plan plans/<generated-file>.md
+/draft-plan quiz Let's make an HTML game like Asteroids but with cooler effects.
+/run-plan docs/plans/<generated-file>.md
 ```
 
 `/draft-plan` drafts a plan with adversarial review and writes it to
-`plans/`. `/run-plan` reads that plan and executes it phase by phase
+`docs/plans/` (configurable via `output.plans_dir` in
+`.claude/zskills-config.json`). `/run-plan` reads that plan and executes it phase by phase
 inside an isolated worktree, verifying each phase with a fresh reviewer
 and landing results via your configured landing mode.
 
@@ -137,9 +180,9 @@ reference three install-time knobs:
 
 | Preset | `execution.landing` | `execution.main_protected` | `BLOCK_MAIN_PUSH` | Use when |
 |---|---|---|---|---|
-| `cherry-pick` (default) | `cherry-pick` | `false` | `0` | Solo dev, local main, no CI gate |
+| `cherry-pick` | `cherry-pick` | `false` | `0` | Solo dev, local main, no CI gate |
 | `locked-main-pr` | `pr` | `true` | `1` | Shared repo, PR workflow, branch protection / CI required |
-| `direct` | `direct` | `false` | `0` | Prototypes, single-developer throwaway work |
+| `direct` (default) | `direct` | `false` | `0` | Prototypes, single-developer throwaway work |
 
 - **cherry-pick** — Each phase runs in an auto-named worktree. When it
   passes verification, its squashed commit is cherry-picked to `main`
@@ -156,7 +199,7 @@ reference three install-time knobs:
 You can override the config default on a single invocation:
 
 ```
-/run-plan plans/X.md finish auto pr
+/run-plan docs/plans/X.md finish auto pr
 /fix-issues 10 pr
 /do Add dark mode. pr
 ```
@@ -184,7 +227,6 @@ at [`config/zskills-config.schema.json`](config/zskills-config.schema.json).
   },
   "dev_server": {
     "cmd": "npm start",
-    "port_script": "scripts/port.sh",
     "main_repo_path": "/home/you/projects/my-app"
   },
   "ui": {
@@ -212,7 +254,7 @@ Key fields:
   `/verify-changes`, `/run-plan`, the pre-commit hook, and others.
 - **`testing.output_file`** — Where test output gets captured. Never
   pipe test output; always capture to this file.
-- **`dev_server.cmd` / `port_script` / `main_repo_path`** — Lets
+- **`dev_server.cmd` / `main_repo_path`** — Lets
   worktree agents find the running dev server in the main repo.
   `main_repo_path` must be the absolute path to your repo's root
   (substitute your own — the example above is illustrative).
@@ -226,6 +268,20 @@ Key fields:
 - **`agents.min_model`** — Minimum model for subagent dispatch.
   `auto` = "inherit from this session's model." Enforced by the
   `block-agents.sh` hook.
+- **`dashboard.work_on_plans_trigger`** — Optional relative path to a
+  consumer-authored script the `/zskills-dashboard` server invokes
+  when the UI's Run button is clicked. The selected `/work-on-plans`
+  invocation is passed as argv[1]. No default script is shipped (this
+  is plumbing the consumer wires). When absent or empty, the Run
+  button is hidden and `/api/trigger` returns 501. Example:
+  ```bash
+  #!/bin/bash
+  # scripts/work-on-plans-trigger.sh
+  exec >>".zskills/work-on-plans-trigger.log" 2>&1
+  echo "[$(date -Iseconds)] trigger: $1"
+  mkdir -p .zskills/triggers
+  printf '%s\n' "$1" > ".zskills/triggers/$(date -u +%Y%m%dT%H%M%SZ).cmd"
+  ```
 
 ## Tracking scheme
 
@@ -259,9 +315,10 @@ Two other file types sit alongside tracking markers:
   orchestrator writes it before dispatching work, removes it after the
   pipeline completes. Hooks use it to scope marker matching.
 - **`.landed`** (worktree root) — a YAML-ish marker written by
-  `/commit land` / `scripts/write-landed.sh` when a worktree's work has
-  been cherry-picked (or merged) to main. `status: full` = safe to
-  remove the worktree. `status: partial` / `not-landed` = inspect first.
+  `/commit land` (via the script bundled in the `commit` skill) when a
+  worktree's work has been cherry-picked (or merged) to main. `status: full`
+  = safe to remove the worktree. `status: partial` / `not-landed` = inspect
+  first.
 
 ## Hook policies
 
@@ -302,7 +359,7 @@ Z Skills ships two PreToolUse hooks that block specific unsafe patterns:
 - **Tracking directory protection:** blocks recursive deletion of
   `.zskills/tracking/`.
 - **`clear-tracking.sh` exec block:** agents cannot run
-  `scripts/clear-tracking.sh` — only the user can clear tracking state
+  `.claude/skills/update-zskills/scripts/clear-tracking.sh` — only the user can clear tracking state
   (it's an escape hatch, not an agent routine).
 
 Both hooks fail closed: when a rule fires, the agent sees a permission
@@ -310,7 +367,7 @@ denial and must take a different path, not route around it.
 
 ## Canary suite
 
-The canary plans under [`plans/CANARY*.md`](plans) are real regression
+The canary plans under [`docs/plans/CANARY*.md`](docs/plans) are real regression
 scaffolds — each one is a plan that was executed end-to-end to validate
 a specific behavior.
 
@@ -327,24 +384,19 @@ Runnable test scripts (always green):
 - `tests/e2e-parallel-pipelines.sh` (opt-in, `RUN_E2E=1`) — two concurrent
   `/run-plan` sessions on the same repo without marker collisions.
 
-Manually-run canary plans (markdown plans under `plans/`):
+Manually-run canary plans (markdown plans under `docs/plans/`):
 
 | Canary | What it validates |
 |---|---|
-| `CANARY1_HAPPY` / `CANARY5_AUTONOMOUS` | Happy-path single-phase runs |
-| `CANARY2_NOAUTO` | `pr-ready` fallback when auto-merge is unavailable |
-| `CANARY3_FIXCYCLE` | CI failure → fix-agent → re-push → CI passes → auto-merge |
-| `CANARY4_EXHAUST` | Fix-attempts exhaustion: `status: pr-ci-failing` reported cleanly |
-| `CANARY6_MULTI_PR` | Sequential multi-PR landing in PR mode |
-| `CANARY7_CHUNKED_FINISH` | `finish auto` chunking with cron-fired phases |
-| `CANARY8_PARALLEL` + `PARALLEL_CANARYA/B` | Concurrent pipelines on one repo |
-| `CANARY9_FINAL_VERIFY` | Cross-branch final-verify gate |
-| `CANARY10_PR_MODE` | PR-mode landing, tracker bookkeeping in worktree |
+| `CANARY1_HAPPY` | Happy-path single-phase runs |
+| `CANARY8_PARALLEL` | Concurrent pipelines on one repo (multi-pipeline invariant) |
 | `CANARY11_SCOPE_VIOLATION` (+ `CANARY11_TEST_PLAN`) | Verifier catches scope-flag violations |
-| `CANARY_FAILURE_INJECTION` | Built `tests/test-canary-failures.sh` — external-user shareability gate |
-| `CHUNKED_CRON_CANARY` | Cron-fired chunked execution |
-| `CI_FIX_CYCLE_CANARY` | PR CI fails → fix agent → re-push → auto-merge |
+| `CANARY_LAND_PR` | Unified `/land-pr` dispatch end-to-end |
 | `REBASE_CONFLICT_CANARY` | Two-session rebase conflict resolution |
+
+Historical canaries from `/run-plan` validation (April 2026) have been
+archived to [`docs/plans/archive/canaries/`](docs/plans/archive/canaries/);
+their behavior is now covered by the shell tests above.
 
 ### Run the full test suite
 
@@ -355,35 +407,39 @@ RUN_E2E=1 bash tests/run-all.sh          # + e2e-parallel-pipelines
 
 ## Skill catalog
 
-### 18 Core Skills (`skills/`)
+### 21 User-Facing Skills (`skills/`)
 
 These work on any software project — web app, CLI tool, API service, game,
-data pipeline.
+data pipeline. All are slash-invocable by the user. Two additional
+helper skills (`/land-pr`, `/manual-testing`) are marked
+`user-invocable: false` (hidden from the `/` menu) and dispatched internally
+by other skills — see Helpers below.
 
 #### Plan
 
 | Skill | Purpose |
 |-------|---------|
-| `/draft-plan` | Adversarial plan drafting: research, draft, devil's advocate review, refine until converged |
-| `/refine-plan` | Refine in-progress plans: review remaining phases against completed work, generate Drift Log |
 | `/research-and-plan` | Decompose broad goals into focused sub-plans with dependency ordering |
+| `/draft-plan` | Adversarial plan drafting: research, draft, devil's advocate review, refine until converged. Optional `brainstorm` flag runs an interactive design dialogue first; optional `quiz` flag runs an interactive requirements interview first |
+| `/refine-plan` | Refine in-progress plans: review remaining phases against completed work, generate Drift Log |
+| `/draft-tests` | Append a `### Tests` subsection to each pending phase of an existing plan via a senior-QE reviewer + devil's-advocate + refiner loop |
+| `/plans` | Plan dashboard: index, status tracking, priority ranking |
+| `/work-on-plans` | Batch-execute prioritized ready queue from the dashboard |
 | `/research-and-go` | Full autonomous pipeline: decompose, plan, execute — one command, walk away |
-| `/plans` | Plan dashboard: index, status tracking, priority ranking, batch execution |
 
 #### Build
 
 | Skill | Purpose |
 |-------|---------|
 | `/run-plan` | Phase-by-phase plan execution with worktree isolation, verification gates, and auto-landing |
-| `/do` | Lightweight task dispatcher for ad-hoc work with optional worktree/push/scheduling |
+| `/do` | Everyday workhorse for ad-hoc work (docs, fixes, refactors, content); optional worktree/push/scheduling |
 
-#### Verify
+#### Quality
 
 | Skill | Purpose |
 |-------|---------|
 | `/verify-changes` | 7-phase verification: diff review, test coverage audit, test run, manual UI check, fix, re-verify |
 | `/qe-audit` | Quality audit of recent commits — find test gaps, edge cases, file issues |
-| `/investigate` | Root-cause debugging: reproduce, trace, prove the cause with evidence, regression test, fix |
 
 #### Fix
 
@@ -391,30 +447,26 @@ data pipeline.
 |-------|---------|
 | `/fix-issues` | Batch bug-fixing sprints: prioritize N issues, dispatch parallel agents, verify, land |
 | `/fix-report` | Interactive sprint review — walk through results, gate landing on user approval |
-| `/review-feedback` | Triage user feedback into GitHub issues: deduplicate, evaluate, file |
+| `/investigate` | Root-cause debugging: reproduce, trace, prove the cause with evidence, regression test, fix |
 
-#### Ship
+#### Utility & Reference
 
 | Skill | Purpose |
 |-------|---------|
-| `/commit` | Safe commit: scope classification, import tracing, fresh review agent, dependency verification |
+| `/zskills-dashboard` | Local web dashboard for plans/issues/worktrees/branches/tracking: `start` launches a detached Python server, `stop` SIGTERMs it, `status` reports uptime |
+| `/session-report` | Audit what THIS session said it would do vs. what's actually shipped — verifies session-mentioned items against git/PRs/plans, not conversation memory |
 | `/briefing` | Project status dashboard: recent commits, worktree status, pending sign-offs |
+| `/commit` | Safe commit: scope classification, import tracing, fresh review agent, dependency verification |
+| `/cleanup-merged` | Post-PR-merge normalization: fetch+prune, checkout main, pull, delete local feature branches whose PRs have merged |
+| `/update-zskills` | Install or update Z Skills infrastructure in any project |
+| `/create-worktree` | Unified worktree creation. Primarily dispatched internally by `/run-plan`, `/fix-issues`, `/do` (which pass `--pipeline-id` verbatim — the script rejects invocations without the flag, rc 5); invocable directly but rarely needed. |
 
-#### Support
+#### Helpers (`user-invocable: false` — hidden from the `/` menu, dispatched by other skills)
 
 | Skill | Purpose |
 |-------|---------|
-| `/doc` | Documentation audit, gap-filling, and changelog/newsletter entries |
-| `/manual-testing` | Playwright-cli recipes: real mouse/keyboard events, not eval — test as a user would |
-| `/update-zskills` | Install or update Z Skills infrastructure in any project |
-
-### Block Diagram Add-on (`block-diagram/`)
-
-3 additional skills for block-diagram editors. Not part of the core 18 —
-install if your project involves visual block diagrams.
-See [`block-diagram/README.md`](block-diagram/README.md).
-
-![Block Diagram Add-on skills](block-diagram/screenshots/domain-skills.png)
+| `/land-pr` | PR landing helper — rebase, push, create-or-detect PR, poll CI, optional auto-merge. Dispatched by `/run-plan`, `/commit pr`, `/do pr`, and `/fix-issues`. `user-invocable: false` hides it from the `/` menu. |
+| `/manual-testing` | Playwright-cli UI-verification recipes (real mouse/keyboard events). `user-invocable: false`; dispatched by `/verify-changes`. |
 
 ## What Gets Installed
 
@@ -438,15 +490,11 @@ Agent guardrails that prevent the most common failure modes:
 
 ### Helper Scripts
 
-- `port.sh` — deterministic dev server port per worktree
-- `test-all.sh` — meta test runner (unit + E2E + build tests)
-- `briefing.cjs` / `briefing.py` — project status gathering for `/briefing`
-- `land-phase.sh` — atomic post-landing cleanup
-- `post-run-invariants.sh` — 7-invariant end-of-run mechanical gate
-- `write-landed.sh` — rc-checked `.landed` marker writer
-- `worktree-add-safe.sh` — safe worktree creation (fresh vs poisoned stale branches)
-- `sanitize-pipeline-id.sh` — shared PIPELINE_ID sanitizer
-- `clear-tracking.sh` — user-only escape hatch for stale tracking state
+- `test-all.sh` — failing-stub by default; consumer fills with their test orchestrator.
+- `stop-dev.sh` — failing-stub by default; consumer fills with their dev-server stop logic.
+- `start-dev.sh` — failing-stub by default; consumer fills with their dev-server start command (writes child PIDs to `.zskills/dev-server.pid`).
+
+Skill machinery scripts moved into their owning skills under `.claude/skills/<owner>/scripts/` — see the `update-zskills` skill's `references/script-ownership.md` for the full table.
 
 ### Session Logging
 

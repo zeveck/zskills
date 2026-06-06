@@ -3,8 +3,10 @@ name: research-and-go
 argument-hint: "<broad goal description>"
 description: >-
   Full pipeline: decompose a broad goal into sub-plans, draft each with
-  adversarial review, then execute all of them autonomously. One command,
-  walk away. Usage: /research-and-go <description>
+  adversarial review, then execute all of them autonomously via /run-plan.
+  One command, walk away.
+metadata:
+  version: "2026.06.03+582201"
 ---
 
 # /research-and-go \<description> — Plan and Execute Everything
@@ -18,6 +20,23 @@ single description. For more control, use `/research-and-plan` (plan only)
 followed by `/run-plan` (execute).
 
 **Ultrathink throughout.**
+
+## Preflight — top-level dispatch required
+
+This skill `Skill`-loads `/research-and-plan` and `/run-plan`, which internally dispatch reviewer + devil's-advocate + refiner sub-agents in parallel. It MUST run in a context that has the `Agent` (or `Task`) tool available.
+
+Before doing any other work, verify your tool list contains `Agent` or `Task`. If neither is present, STOP and report:
+
+> ERROR: /research-and-go requires top-level Agent dispatch capability. This invocation is running as a subagent (no Agent tool — verified by inspecting your tool list). Subagents cannot dispatch sub-subagents (Anthropic design — https://code.claude.com/docs/en/sub-agents).
+>
+> Re-invoke as one of:
+>   - User slash command: `/research-and-go <description>`
+>   - Top-level `Skill` tool: `Skill(skill="research-and-go", args="<description>")`
+>   - Inline orchestration by a top-level Claude that has `Agent`
+>
+> Do NOT continue. Single-agent inline degradation produces rubber-stamp findings without the adversarial diversity this skill's value depends on. The CLAUDE.md memory anchor `feedback_multi_agent_skills_top_level.md` is the recurring failure mode this preflight catches.
+
+Do not proceed past this preflight without `Agent` access.
 
 ## Arguments
 
@@ -37,6 +56,15 @@ Examples:
 
 Before anything else, check whether another pipeline is already in progress.
 
+**On resume, also check `step.*` markers.** Child `/run-plan` invocations
+emit per-phase `step.<phase>.{implement,verify,report}` markers under
+their own pipeline subdirs (convention documented at
+`docs/tracking/TRACKING_NAMING.md:413-415`). If you are resuming an
+existing pipeline (sentinel already exists), inspect those `step.*`
+markers across the child pipelines' subdirs to determine which sub-plan
+phase last made progress before re-dispatching — they are the
+authoritative per-phase progress signal.
+
 ```bash
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 mkdir -p "$MAIN_ROOT/.zskills/tracking"
@@ -53,18 +81,43 @@ DIFFERENT scopes are fine — they run in parallel without conflict.
 
 **Create the scoped sentinel:**
 
+**Compose $SCOPE (model-layer).** Set shell variable `SCOPE` to a
+kebab-case identifier matching `^[a-z0-9]+(-[a-z0-9]+)*$`, ≤30 chars, a
+3–5 word summary of the goal. Compose from `$DESCRIPTION`'s essential
+verbs/nouns — not a verbatim prefix of the input. Multi-line
+descriptions compose the same way as single-line ones: distill the
+intent, don't splice lines.
+
 ```bash
-SCOPE=$(echo "$DESCRIPTION" | tr '[:upper:] ' '[:lower:]-' | sed 's/[^a-z0-9-]//g' | cut -c1-30)
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+if [ -z "${SCOPE:-}" ]; then
+  echo "ERROR: SCOPE not set — model-layer composition step skipped." >&2
+  exit 5
+fi
+if ! [[ "$SCOPE" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || [ ${#SCOPE} -gt 30 ]; then
+  echo "ERROR: SCOPE must match ^[a-z0-9]+(-[a-z0-9]+)*\$ and be ≤30 chars (got '$SCOPE')." >&2
+  exit 2
+fi
+
 PIPELINE_ID="research-and-go.$SCOPE"
-PIPELINE_ID=$(bash scripts/sanitize-pipeline-id.sh "$PIPELINE_ID")
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
 # Recover SCOPE after sanitization (strip the "research-and-go." prefix).
+# Sanitization is idempotent on a validator-passing $SCOPE, but keep the
+# recovery so any future change to the sanitizer cannot silently skew
+# $SCOPE away from what $PIPELINE_ID encodes.
 SCOPE="${PIPELINE_ID#research-and-go.}"
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
 printf 'skill=research-and-go\ngoal=%s\nstartedAt=%s\n' "$DESCRIPTION" "$(date -Iseconds)" > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/pipeline.research-and-go.$SCOPE"
 ```
 
 Where `$DESCRIPTION` is the broad goal passed to this command and `$SCOPE` is a
-slugified version for scoping.
+model-composed short identifier used for tracking-dir scoping.
 
 **Declare pipeline ID for hook scoping:**
 
@@ -79,8 +132,14 @@ marker checks to this pipeline only. It must happen before any git operation.
 immediately (gate is in place from pipeline start):
 
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+else
+  source "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+fi
 SCOPE_UPPER=$(echo "$SCOPE" | tr 'a-z-' 'A-Z_')
-META_PLAN_PATH="plans/META_${SCOPE_UPPER}.md"
+META_PLAN_PATH="$ZSKILLS_PLANS_DIR/META_${SCOPE_UPPER}.md"
 META_PLAN_SLUG=$(basename "$META_PLAN_PATH" .md | tr '[:upper:]_' '[:lower:]-')
 # Convention matches /run-plan TRACKING_ID derivation
 # (skills/run-plan/SKILL.md:388-398).
@@ -94,6 +153,7 @@ will block any commit on main until this final verification has been
 fulfilled. The orchestrator cannot skip the final cross-branch check.
 
 ```bash
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'skill=verify-changes\nscope=branch\nrequiredBy=research-and-go\nmeta_plan=%s\nmeta_plan_slug=%s\ncreatedAt=%s\n' \
   "$META_PLAN_PATH" "$META_PLAN_SLUG" "$(date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/requires.verify-changes.final.$META_PLAN_SLUG"
@@ -132,9 +192,25 @@ already exists and this is a deliberate re-run of the same goal:
    false positives).
 5. Overwrite the `pipeline.research-and-go.$SCOPE` sentinel with a fresh timestamp.
 
+### Atomicity gate — Step 0 → Step 1 ships in ONE response
+
+**Do NOT split Step 0's last bash and Step 1's Skill call across separate responses — interrupt-resilience requires they ship together.**
+
+The moment Step 0's final bash block completes (sentinel written, pipeline
+ID echoed, requirement marker written, and — on re-run — staleness
+touches done), the very next tool call in the SAME assistant response MUST
+be the `Skill` invocation in Step 1 below. Do not end your turn between
+Step 0 and Step 1. Do not narrate "now I will invoke /research-and-plan"
+and stop — actually invoke it, in this same response. This atomicity is
+the only thing protecting the pipeline against a user interrupt (e.g., a
+permissions prompt) that arrives between turns and leaves a tracking
+sentinel with no follow-through.
+
 ## Step 1 — Decompose and Draft
 
-Invoke `/research-and-plan` with `auto`, `parent=research-and-go`, and the full description:
+**This step MUST execute in the same response as Step 0's last bash block (see Atomicity gate above).**
+
+Invoke `/research-and-plan` (via the `Skill` tool) with `auto`, `parent=research-and-go`, and the full description:
 
 `/research-and-plan output $META_PLAN_PATH auto parent=research-and-go <description>`
 
@@ -174,6 +250,7 @@ metadata intent explicit in the marker basename.
 
 ```bash
 for i in 1 2 ... N; do
+  [ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
   printf 'skill=draft-plan\nindex=%d\nrequiredBy=research-and-go\ncreatedAt=%s\n' "$i" "$(date -Iseconds)" > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/meta.draft-plan.$i"
   printf 'skill=run-plan\nindex=%d\nrequiredBy=research-and-go\ncreatedAt=%s\n' "$i" "$(date -Iseconds)" > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/meta.run-plan.$i"
 done
@@ -182,6 +259,7 @@ done
 Also create a metadata marker for the meta-plan execution itself:
 
 ```bash
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 printf 'skill=run-plan\nid=meta\nrequiredBy=research-and-go\ncreatedAt=%s\n' "$(date -Iseconds)" > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/meta.run-plan.meta"
 ```
 
@@ -204,6 +282,11 @@ Phase 3a in `/run-plan` and `/fix-issues`, extended to recognize sentence
 punctuation `.!?` since this is prose-like goal text):
 
 ```bash
+# Resolve $GOAL from the original description. /research-and-go's input
+# is the broad goal text — orchestrators typically pass it as $ARGUMENTS
+# or as $DESCRIPTION. Prefer existing $GOAL, then $DESCRIPTION, then
+# $ARGUMENTS, so the regex below operates on a populated value.
+GOAL="${GOAL:-${DESCRIPTION:-$ARGUMENTS}}"
 LANDING_ARG=""
 if [[ "$GOAL" =~ (^|[[:space:]])[pP][rR]($|[[:space:]]|[.!?]) ]]; then
   LANDING_ARG="pr"
@@ -259,7 +342,7 @@ marker. It schedules:
 2. A re-entry cron firing `Run /run-plan $META_PLAN_PATH finish auto`
 
 The verify cron runs at top level (full Agent tool), performs cross-branch
-verification (`git diff main...HEAD`), and on success writes
+verification (`git diff $(git merge-base origin/main HEAD)..HEAD`), and on success writes
 `fulfilled.verify-changes.final.$META_PLAN_SLUG`. The re-entry cron then
 completes Phase 5b (mark plan complete) cleanly. The user sees the verify
 report as the final turn before the pipeline is truly complete.
@@ -273,7 +356,7 @@ the end of Step 2.
 Under chunked finish auto, `/research-and-go` Step 2 schedules a cron and
 exits -- Step 3 never runs in-session. Cleanup happens when the user (or a
 future automation) observes the pipeline is complete. Run
-`bash scripts/clear-tracking.sh` (interactive) to wipe tracking. Do NOT
+the clear-tracking script — on the plugin install `bash ${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/clear-tracking.sh`, or the legacy mirror path `bash .claude/skills/update-zskills/scripts/clear-tracking.sh` — (interactive) to wipe tracking. Do NOT
 auto-wipe -- `requires.verify-changes.final.*` and its fulfillment marker
 are pipeline-completion records that should survive until the user confirms
 the pipeline finished.

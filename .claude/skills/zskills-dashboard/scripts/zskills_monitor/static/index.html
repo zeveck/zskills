@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Z Skills Dashboard</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg">
+  <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+  <header class="topbar">
+    <h1><a id="dashboard-title-link"
+           href="https://zskills.synapticnoise.com/docs/#docs/guides/INSPECTING_AND_MONITORING.md#zskills-dashboard-the-browser-view"
+           target="_blank"
+           rel="noopener noreferrer">Z Skills Dashboard</a></h1>
+
+    <div class="topbar-meta">
+      <span id="updated-at" class="muted" aria-live="polite"></span>
+    </div>
+  </header>
+
+  <div id="conn-banner" class="conn-banner" hidden>
+    Disconnected &mdash; retrying&hellip;
+  </div>
+
+  <section id="errors-banner" class="errors-banner" hidden aria-label="Snapshot errors">
+    <ul id="errors-list" class="errors-list"></ul>
+  </section>
+
+  <div id="toast-region" class="toast-region" aria-live="polite" role="status"></div>
+
+  <section id="activity-strip" class="activity-strip" aria-label="Recent activity">
+    <h2 class="strip-title">Recent activity</h2>
+    <div id="activity-body" class="activity-strip-body"></div>
+    <p id="activity-empty" class="empty muted" hidden>No recent activity.</p>
+  </section>
+
+  <nav class="tablist" role="tablist" aria-label="Dashboard sections" aria-orientation="horizontal">
+    <button type="button" class="tab" role="tab" id="tab-plans"     aria-controls="plans"     aria-selected="true">Plans<span class="tab-dot" aria-hidden="true" hidden></span><span class="sr-only tab-dot-sr" hidden> (updated)</span></button>
+    <button type="button" class="tab" role="tab" id="tab-issues"    aria-controls="issues"    aria-selected="false">Issues<span class="tab-dot" aria-hidden="true" hidden></span><span class="sr-only tab-dot-sr" hidden> (updated)</span></button>
+    <button type="button" class="tab" role="tab" id="tab-branches"  aria-controls="branches"  aria-selected="false">Branches<span class="tab-dot" aria-hidden="true" hidden></span><span class="sr-only tab-dot-sr" hidden> (updated)</span></button>
+  </nav>
+
+  <main id="tabpanels" class="tabpanels">
+    <div role="tabpanel" id="plans" aria-labelledby="tab-plans" tabindex="0">
+      <section class="panel panel-plans" aria-label="Plans">
+        <div class="panel-head">
+          <h2 class="panel-title">Plans</h2>
+        </div>
+        <div id="plans-body" class="panel-body"></div>
+        <p id="plans-empty" class="empty muted" hidden>No plans found.</p>
+        <div id="plans-live" class="sr-only" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="issues" aria-labelledby="tab-issues" tabindex="0" hidden>
+      <section class="panel panel-issues" aria-label="Issues">
+        <h2 class="panel-title">Issues</h2>
+        <div id="issues-body" class="panel-body"></div>
+        <p id="issues-empty" class="empty muted" hidden>No open issues.</p>
+        <div id="issues-live" class="sr-only" aria-live="polite"></div>
+      </section>
+    </div>
+
+    <div role="tabpanel" id="branches" aria-labelledby="tab-branches" tabindex="0" hidden>
+      <section class="panel panel-branches" aria-label="Branches">
+        <h2 class="panel-title">Branches</h2>
+        <div id="branches-body" class="panel-body"></div>
+        <p id="branches-empty" class="empty muted" hidden>No branches.</p>
+      </section>
+    </div>
+  </main>
+
+  <div id="modal-root" class="modal-root" hidden role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop" id="modal-backdrop"></div>
+    <div class="modal-card" id="modal-card" tabindex="-1">
+      <header class="modal-head">
+        <h2 id="modal-title" class="modal-title">&nbsp;</h2>
+        <button id="modal-close" class="modal-close" aria-label="Close">&times;</button>
+      </header>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

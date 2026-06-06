@@ -129,6 +129,34 @@ try_commit_worktree() {
   return 0
 }
 
+# Helper: attempt a `git push` via the hook (PUSH gate, not COMMIT gate).
+# Exercises the "tracking enforcement on git push" block (#921), whose
+# code-file detection compares branch ranges (merge-base..HEAD) rather than
+# the staged index. Runs git in $repo_root so @{u} / merge-base resolve
+# against the checked-out branch. Returns 0 if allowed, 1 if denied.
+try_push() {
+  local repo_root="${1:-$TEST_TMPDIR}"
+  local tracking_root="${2:-$TEST_TMPDIR}"
+  local transcript="$repo_root/.transcript"
+
+  # NB: `push origin HEAD` (not bare `push`) so the sed-extracted COMMAND's
+  # subcommand token stays clean. The hook's JSON extraction is greedy
+  # (matches to the last quote), so with bare `push` the trailing
+  # `"},"transcript_path"...` attaches to the `push` token and the
+  # subcommand match misses — an artifact of the test JSON, not the gate.
+  # A real push always carries a remote/refspec arg, so this is also the
+  # realistic shape. The push gate's diff uses @{u}/merge-base, not the
+  # refspec, so `origin HEAD` doesn't affect what's tested.
+  local json="{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"git push origin HEAD\"},\"transcript_path\":\"$transcript\"}"
+
+  HOOK_OUTPUT=$(echo "$json" | REPO_ROOT="$repo_root" TRACKING_ROOT="$tracking_root" bash -c "cd '$repo_root' && bash '$repo_root/.claude/hooks/block-unsafe-project.sh'" 2>/dev/null)
+
+  if [[ "$HOOK_OUTPUT" == *"permissionDecision"*"deny"* ]]; then
+    return 1  # denied
+  fi
+  return 0  # allowed
+}
+
 # ═══════════════════════════════════════════════════════════════════════
 # Test 1: Basic enforcement (subdir layout)
 # requires.* in .zskills/tracking/$PIPELINE_ID/ blocks a code commit until
@@ -243,13 +271,19 @@ echo "=== Test 3: Worktree enforcement ==="
 
 setup_repo
 
-# Create a branch for the worktree
-(cd "$TEST_TMPDIR" && git checkout -q -b worktree-branch && git checkout -q master 2>/dev/null || git checkout -q main 2>/dev/null)
+# Per issue #547: requires.* enforcement fires only when committing on
+# main/master. To preserve the original mechanism-coverage intent of this
+# block (the hook reads tracking markers from MAIN repo's tracking dir
+# via git-common-dir from inside a worktree), we put the worktree ON the
+# MAIN branch — switching the main repo away to a feature branch first
+# so the main branch is free for the worktree.
+MAIN_BRANCH=$(cd "$TEST_TMPDIR" && git rev-parse --abbrev-ref HEAD)
+(cd "$TEST_TMPDIR" && git checkout -q -b feat-main-host-3 2>/dev/null)
 
-# Create a worktree
+# Create a worktree on the main branch (where is_on_main → true).
 WORKTREE_DIR=$(mktemp -d)
 rmdir "$WORKTREE_DIR"  # git worktree add needs non-existing dir
-(cd "$TEST_TMPDIR" && git worktree add -q "$WORKTREE_DIR" worktree-branch 2>/dev/null)
+(cd "$TEST_TMPDIR" && git worktree add -q "$WORKTREE_DIR" "$MAIN_BRANCH" 2>/dev/null)
 
 if [ ! -d "$WORKTREE_DIR" ]; then
   fail "Test 3: could not create worktree, skipping"
@@ -274,13 +308,15 @@ else
   # Stage a code file in the worktree
   (cd "$WORKTREE_DIR" && echo "var x = 1;" > thermal.js && git add thermal.js)
 
-  # Attempt commit in the worktree -- should be BLOCKED
-  # The hook reads .zskills-tracked from WORKTREE (REPO_ROOT), but tracking
-  # markers from MAIN repo (TRACKING_ROOT).
+  # Attempt commit in the worktree (on the main branch).
+  # is_on_main → true → requires.* enforcement fires.
+  # This exercises the original purpose of Test 3: the hook reads tracking
+  # markers from MAIN repo's tracking dir via git-common-dir even when
+  # invoked from the worktree.
   if try_commit_worktree "$WORKTREE_DIR" "$TEST_TMPDIR" "$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh"; then
-    fail "Test 3a: worktree commit should be blocked by unfulfilled requires marker"
+    fail "Test 3a: worktree commit on main should be blocked by unfulfilled requires marker"
   else
-    pass "Test 3a: worktree commit blocked by main repo's unfulfilled requires marker"
+    pass "Test 3a: main-branch worktree commit blocked by main repo's unfulfilled requires marker"
   fi
 
   # Create fulfilled marker in the SAME subdir in the main repo
@@ -298,6 +334,184 @@ else
 fi
 
 teardown_repo
+
+# ═══════════════════════════════════════════════════════════════════════
+# Test 3-cd-chain: Worktree enforcement via cd-chained command (#391)
+#
+# Pre-fix, the commit-block LOCAL_ROOT resolution was worktree-blind:
+# the hook ran with CWD=main_repo and used `git rev-parse --show-toplevel`,
+# so .zskills-tracked in the worktree was never read → tracking
+# enforcement silently no-op'd for worktree commits.
+#
+# After fix: the hook calls extract_cd_target on the JSON command. For
+# `cd /tmp/wt && git commit`, the cd target → LOCAL_ROOT → worktree's
+# .zskills-tracked is read → enforcement fires.
+# ═══════════════════════════════════════════════════════════════════════
+
+echo ""
+echo "=== Test 3-cd-chain: Worktree enforcement via cd-chained command (#391) ==="
+
+setup_repo
+
+# Per issue #547: requires.* enforcement fires only when committing on
+# main/master. Put the worktree ON the main branch so the deny-expectation
+# below exercises the cd-chain LOCAL_ROOT extraction (the original #391
+# regression coverage) without colliding with the new is_on_main gate.
+MAIN_BRANCH=$(cd "$TEST_TMPDIR" && git rev-parse --abbrev-ref HEAD)
+(cd "$TEST_TMPDIR" && git checkout -q -b feat-main-host-cdchain 2>/dev/null)
+WORKTREE_DIR=$(mktemp -d)
+rmdir "$WORKTREE_DIR"
+(cd "$TEST_TMPDIR" && git worktree add -q "$WORKTREE_DIR" "$MAIN_BRANCH" 2>/dev/null)
+
+if [ ! -d "$WORKTREE_DIR" ]; then
+  fail "Test 3-cd-chain: could not create worktree, skipping"
+else
+  # Install hook script (mirrors what /update-zskills would do).
+  mkdir -p "$WORKTREE_DIR/.claude/hooks"
+  cp "$TEST_TMPDIR/.claude/hooks/block-unsafe-project.sh" "$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh"
+
+  # Write .zskills-tracked in the WORKTREE (Tier 1 source for LOCAL_ROOT).
+  PID="run-plan.cd-chain-pipeline"
+  printf '%s\n' "$PID" > "$WORKTREE_DIR/.zskills-tracked"
+
+  # Create an unfulfilled requires marker in the MAIN repo's per-pipeline subdir.
+  DIR_T=$(pipeline_subdir "$TEST_TMPDIR" "$PID")
+  touch "$DIR_T/requires.verify-changes.cd-chain"
+
+  # Transcript: test command present so transcript gate passes.
+  printf 'npm run test:all\n' > "$WORKTREE_DIR/.transcript"
+
+  # Stage a code file in the worktree.
+  (cd "$WORKTREE_DIR" && echo "var x = 1;" > thermal.js && git add thermal.js)
+
+  # Build the JSON envelope simulating the agent's cd-chained command.
+  # Critically: the bash script (hook) runs with CWD=$TEST_TMPDIR (main repo),
+  # NOT the worktree. The hook must extract the cd target to find
+  # .zskills-tracked in the worktree.
+  JSON="{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"cd $WORKTREE_DIR && git commit -m test\"},\"transcript_path\":\"$WORKTREE_DIR/.transcript\"}"
+
+  # Run hook from main repo CWD. No LOCAL_ROOT env override — the hook
+  # MUST resolve via extract_cd_target.
+  HOOK_OUTPUT=$(
+    echo "$JSON" | TRACKING_ROOT="$TEST_TMPDIR" bash -c "cd '$TEST_TMPDIR' && bash '$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh'" 2>/dev/null
+  )
+
+  if [[ "$HOOK_OUTPUT" == *"permissionDecision"*"deny"* ]] \
+     && [[ "$HOOK_OUTPUT" == *"verify-changes.cd-chain"* ]]; then
+    pass "Test 3-cd-chain-a: cd-chained worktree commit blocked by worktree's .zskills-tracked + main's unfulfilled marker"
+  else
+    fail "Test 3-cd-chain-a: cd-chained worktree commit should be blocked; got: $HOOK_OUTPUT"
+  fi
+
+  # Fulfill, then re-test → should allow.
+  touch "$DIR_T/fulfilled.verify-changes.cd-chain"
+  HOOK_OUTPUT=$(
+    echo "$JSON" | TRACKING_ROOT="$TEST_TMPDIR" bash -c "cd '$TEST_TMPDIR' && bash '$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh'" 2>/dev/null
+  )
+  if [[ "$HOOK_OUTPUT" == *"permissionDecision"*"deny"* ]]; then
+    fail "Test 3-cd-chain-b: cd-chained worktree commit should be allowed after fulfilling marker; got: $HOOK_OUTPUT"
+  else
+    pass "Test 3-cd-chain-b: cd-chained worktree commit allowed after fulfilling marker"
+  fi
+
+  # Clean up worktree
+  (cd "$TEST_TMPDIR" && git worktree remove --force "$WORKTREE_DIR" 2>/dev/null)
+fi
+
+teardown_repo
+
+# ═══════════════════════════════════════════════════════════════════════
+# Test 3-wrapper-cd: Worktree enforcement via wrapper-cd envelope (#427)
+#
+# Pre-#427, PR #417 made classify wrapper-aware (the hook fires on
+# `bash -c 'cd /tmp/wt && git commit'`) but extract_cd_target still
+# only inspected the OUTER command (first token = bash/eval, not cd).
+# So LOCAL_ROOT fell back to the hook's ambient main-repo CWD; the
+# worktree's .zskills-tracked was never read; tracking-marker
+# enforcement silently no-op'd for wrapped worktree commits.
+#
+# After #427: extract_cd_target recursively unwraps one wrapper layer
+# (bounded depth 3) and resolves the inner `cd <wt>` target. LOCAL_ROOT
+# → worktree → .zskills-tracked read → enforcement fires.
+#
+# Three wrapper shapes covered: bash -c '<inner>', sh -c "<inner>",
+# eval '<inner>'.
+# ═══════════════════════════════════════════════════════════════════════
+
+echo ""
+echo "=== Test 3-wrapper-cd: Worktree enforcement via wrapper-cd envelope (#427) ==="
+
+for wrapper_case in bash-c sh-c eval; do
+  setup_repo
+
+  # Per issue #547: requires.* enforcement fires only when committing on
+  # main/master. Put the worktree ON the main branch so the deny-expectation
+  # below exercises the wrapper-cd LOCAL_ROOT extraction (the original #427
+  # regression coverage) without colliding with the new is_on_main gate.
+  MAIN_BRANCH=$(cd "$TEST_TMPDIR" && git rev-parse --abbrev-ref HEAD)
+  (cd "$TEST_TMPDIR" && git checkout -q -b "feat-main-host-$wrapper_case" 2>/dev/null)
+  WORKTREE_DIR=$(mktemp -d)
+  rmdir "$WORKTREE_DIR"
+  (cd "$TEST_TMPDIR" && git worktree add -q "$WORKTREE_DIR" "$MAIN_BRANCH" 2>/dev/null)
+
+  if [ ! -d "$WORKTREE_DIR" ]; then
+    fail "Test 3-wrapper-cd-$wrapper_case: could not create worktree, skipping"
+    teardown_repo
+    continue
+  fi
+
+  mkdir -p "$WORKTREE_DIR/.claude/hooks"
+  cp "$TEST_TMPDIR/.claude/hooks/block-unsafe-project.sh" "$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh"
+
+  PID="run-plan.wrapper-$wrapper_case-pipeline"
+  printf '%s\n' "$PID" > "$WORKTREE_DIR/.zskills-tracked"
+
+  DIR_T=$(pipeline_subdir "$TEST_TMPDIR" "$PID")
+  touch "$DIR_T/requires.verify-changes.wrapper-$wrapper_case"
+
+  printf 'npm run test:all\n' > "$WORKTREE_DIR/.transcript"
+
+  (cd "$WORKTREE_DIR" && echo "var x = 1;" > thermal.js && git add thermal.js)
+
+  # Build the wrapper-cd envelope. The hook (running with CWD=main_repo)
+  # must (1) classify the wrapped git commit via
+  # is_git_subcommand_in_wrappers, then (2) extract the cd target from
+  # the inner `cd <wt> && git commit` via the wrapper-recursive
+  # extract_cd_target (#427), then (3) read .zskills-tracked from the
+  # worktree, then (4) find the unfulfilled marker → DENY.
+  case "$wrapper_case" in
+    bash-c) INNER="cd $WORKTREE_DIR && git commit -m test"; OUTER="bash -c '$INNER'" ;;
+    sh-c)   INNER="cd $WORKTREE_DIR && git commit -m test"; OUTER="sh -c \\\"$INNER\\\"" ;;
+    eval)   INNER="cd $WORKTREE_DIR && git commit -m test"; OUTER="eval '$INNER'" ;;
+  esac
+
+  JSON="{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"$OUTER\"},\"transcript_path\":\"$WORKTREE_DIR/.transcript\"}"
+
+  HOOK_OUTPUT=$(
+    echo "$JSON" | TRACKING_ROOT="$TEST_TMPDIR" bash -c "cd '$TEST_TMPDIR' && bash '$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh'" 2>/dev/null
+  )
+
+  if [[ "$HOOK_OUTPUT" == *"permissionDecision"*"deny"* ]] \
+     && [[ "$HOOK_OUTPUT" == *"verify-changes.wrapper-$wrapper_case"* ]]; then
+    pass "Test 3-wrapper-cd-$wrapper_case-a: wrapper-cd worktree commit blocked by worktree's .zskills-tracked + main's unfulfilled marker"
+  else
+    fail "Test 3-wrapper-cd-$wrapper_case-a: wrapper-cd worktree commit should be blocked; got: $HOOK_OUTPUT"
+  fi
+
+  # Fulfill, then re-test → should allow.
+  touch "$DIR_T/fulfilled.verify-changes.wrapper-$wrapper_case"
+  HOOK_OUTPUT=$(
+    echo "$JSON" | TRACKING_ROOT="$TEST_TMPDIR" bash -c "cd '$TEST_TMPDIR' && bash '$WORKTREE_DIR/.claude/hooks/block-unsafe-project.sh'" 2>/dev/null
+  )
+  if [[ "$HOOK_OUTPUT" == *"permissionDecision"*"deny"* ]]; then
+    fail "Test 3-wrapper-cd-$wrapper_case-b: wrapper-cd commit should be allowed after fulfilling marker; got: $HOOK_OUTPUT"
+  else
+    pass "Test 3-wrapper-cd-$wrapper_case-b: wrapper-cd commit allowed after fulfilling marker"
+  fi
+
+  (cd "$TEST_TMPDIR" && git worktree remove --force "$WORKTREE_DIR" 2>/dev/null)
+  teardown_repo
+done
 
 # ═══════════════════════════════════════════════════════════════════════
 # Test 4: Content-only exemption
@@ -609,6 +823,127 @@ if try_commit; then
   pass "Test 11a: flat-fallback precision — pipeline 'plan' does not match 'run-plan.thermal-domain' flat marker"
 else
   fail "Test 11a: suffix matching should prevent false positive, got: $HOOK_OUTPUT"
+fi
+
+teardown_repo
+
+# ═══════════════════════════════════════════════════════════════════════
+# Test 12: push gate uses merge-base..HEAD, not @{u}..HEAD (#921)
+#
+# Regression for #921: /land-pr's legitimate BEHIND-clear force-push was
+# blocked. requires.land-pr.<id> is only fulfilled AFTER merge (Step 8b),
+# but the force-push that clears a BEHIND branch happens BEFORE merge.
+# The push gate computed "is there code in this push" as @{u}..HEAD — so
+# after a rebase onto a moved origin/main, @{u} (the OLD pushed commit)
+# made the range include MAIN's intervening code, firing the still-
+# unfulfilled requires.land-pr.<id> gate. The fix computes the pipeline's
+# OWN changes via merge-base origin/main HEAD, so main's intervening
+# commits don't count as this pipeline's code.
+#
+# We simulate the post-rebase BEHIND state with a real `origin` remote:
+#  - origin/main has an intervening CODE commit (intervening.js) that the
+#    pipeline's branch did NOT author.
+#  - the pipeline's feature branch is rebased on top of current origin/main
+#    and carries only a CONTENT-only commit (notes.md) plus a STALE upstream
+#    (@{u}) pointing at the pre-rebase tip (BEHIND origin/main).
+#  - @{u}..HEAD therefore includes intervening.js (code → would block under
+#    the old behavior); merge-base(origin/main,HEAD)..HEAD includes only
+#    notes.md (content-only → does NOT block under the fix).
+# ═══════════════════════════════════════════════════════════════════════
+
+echo ""
+echo "=== Test 12: push gate merge-base scope (#921 BEHIND-clear) ==="
+
+# --- Test 12a: BEHIND-clear of a content-only patch is NOT blocked ---
+setup_repo
+
+PID="do.pr-921"
+DIR=$(pipeline_subdir "$TEST_TMPDIR" "$PID")
+# requires.land-pr.<id> present and UNFULFILLED — exactly the state during
+# a BEHIND-clear force-push (the marker is only fulfilled post-merge).
+touch "$DIR/requires.land-pr.$PID"
+printf '%s\n' "$PID" > "$TEST_TMPDIR/.zskills-tracked"
+
+(
+  cd "$TEST_TMPDIR"
+  # Stand up a bare origin and push the current main (the merge-base anchor).
+  git branch -M main
+  ORIGIN=$(mktemp -d)
+  git init -q --bare "$ORIGIN"
+  git remote add origin "$ORIGIN"
+  git push -q origin main
+
+  # Pipeline branches off main and pushes its feature branch (sets @{u}).
+  git checkout -q -b feat/921
+  echo "doc content" > notes.md
+  git add notes.md && git commit -q -m "pipeline content-only change"
+  git push -q -u origin feat/921          # @{u} = origin/feat/921 (pre-rebase tip)
+
+  # Meanwhile, another PR lands CODE on main → origin/main advances.
+  git checkout -q main
+  echo "var intervening = 1;" > intervening.js
+  git add intervening.js && git commit -q -m "another PR's code lands on main"
+  git push -q origin main
+
+  # /land-pr clears BEHIND: rebase feat/921 onto the moved origin/main.
+  # @{u} (origin/feat/921) still points at the pre-rebase tip → BEHIND.
+  git checkout -q feat/921
+  git fetch -q origin
+  git rebase -q origin/main
+)
+
+# Sanity: confirm the bug's precondition — @{u}..HEAD picks up the code,
+# while merge-base..HEAD is content-only. (Asserts the scenario is real.)
+ATU_DIFF=$(cd "$TEST_TMPDIR" && git diff --name-only @{u}..HEAD 2>/dev/null)
+MB=$(cd "$TEST_TMPDIR" && git merge-base origin/main HEAD 2>/dev/null)
+MB_DIFF=$(cd "$TEST_TMPDIR" && git diff --name-only "$MB"..HEAD 2>/dev/null)
+if [[ "$ATU_DIFF" == *"intervening.js"* ]] && [[ "$MB_DIFF" != *"intervening.js"* ]] && [[ "$MB_DIFF" == *"notes.md"* ]]; then
+  pass "Test 12a-pre: scenario valid — @{u}..HEAD has main's code, merge-base..HEAD is content-only"
+else
+  fail "Test 12a-pre: scenario setup wrong — @{u}=[$ATU_DIFF] merge-base=[$MB_DIFF]"
+fi
+
+# The push should be ALLOWED: the pipeline's own change (merge-base..HEAD)
+# is content-only, so the unfulfilled requires.land-pr.<id> does not fire.
+if try_push; then
+  pass "Test 12a: BEHIND-clear force-push not blocked when pipeline's own change is content-only (#921 fix)"
+else
+  fail "Test 12a: BEHIND-clear push wrongly blocked — main's intervening code leaked into the diff, got: $HOOK_OUTPUT"
+fi
+
+teardown_repo
+
+# --- Test 12b: genuine un-landed CODE push STILL blocks (no false-negative) ---
+setup_repo
+
+PID="do.pr-921b"
+DIR=$(pipeline_subdir "$TEST_TMPDIR" "$PID")
+touch "$DIR/requires.land-pr.$PID"   # unfulfilled
+printf '%s\n' "$PID" > "$TEST_TMPDIR/.zskills-tracked"
+
+(
+  cd "$TEST_TMPDIR"
+  git branch -M main
+  ORIGIN=$(mktemp -d)
+  git init -q --bare "$ORIGIN"
+  git remote add origin "$ORIGIN"
+  git push -q origin main
+
+  # Pipeline branch carries its OWN un-landed CODE change on top of origin/main.
+  git checkout -q -b feat/921b
+  echo "var x = 1;" > app.js
+  git add app.js && git commit -q -m "pipeline's own code change"
+  git push -q -u origin feat/921b
+)
+
+# merge-base..HEAD now contains app.js (the pipeline's own code) → the
+# unfulfilled requires.land-pr.<id> MUST still block. This is the direction
+# the gate must NOT lose: the merge-base form still catches genuine pushes
+# of the pipeline's own un-landed code.
+if try_push; then
+  fail "Test 12b: push of pipeline's own un-landed code should be blocked by unfulfilled requires.land-pr marker, got: $HOOK_OUTPUT"
+else
+  pass "Test 12b: genuine un-landed code push still blocked by unfulfilled requires.land-pr (#921 fix preserves enforcement)"
 fi
 
 teardown_repo

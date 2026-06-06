@@ -1,17 +1,20 @@
 ---
 name: fix-report
 disable-model-invocation: true
+argument-hint: ""
 description: >-
   Review ALL unreported sprint results: walk through manual verifications,
-  land fixes to main, close GitHub issues, update trackers, and clean up
-  worktrees. Covers the current SPRINT_REPORT.md AND any landed-but-unclosed
-  issues from previous sprints.
+  land fixes to main, close GitHub issues, update trackers, clean up
+  worktrees. Covers $ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md and any
+  landed-but-unclosed issues from prior sprints.
+metadata:
+  version: "2026.06.03+5b244a"
 ---
 
 # /fix-report — Sprint Report Review & Landing
 
 Interactive companion to `/fix-issues`. Covers ALL unreported sprint results
-— not just the latest SPRINT_REPORT.md. If sprints have been running on a
+— not just the latest $ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md. If sprints have been running on a
 cron every 2 hours and the user hasn't checked in a day, `/fix-report`
 should present everything from those 12 sprints.
 
@@ -22,9 +25,57 @@ counterpart to `/fix-issues auto`.
 the user explicitly says to proceed. Present information, then stop. The user
 drives the pace — not you.
 
+## Worktree gate (run before Step 1)
+
+**All `/fix-report` work happens in a pre-created worktree under
+`execution.main_protected: true`.** Steps 2, 5, 7, and 8 modify
+`$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md`, `$ZSKILLS_AUDIT_DIR/FIX_REPORT.md`,
+and tracker files under `$ZSKILLS_ISSUES_DIR/` — all of which are
+tracked in git. Without the gate, running `/fix-report` on
+`main_protected: true` repos dirties main exactly the way
+`/fix-issues` sprint mode did before #325 was closed. Mirror the sync /
+sprint-mode preamble at entry; the helper no-ops under `main_protected:
+false` so unprotected repos keep their existing in-place flow. The
+final landing of audit + tracker file changes is the user's call
+(typically `/commit pr` from the worktree once the user has approved
+finalization in Step 3).
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+TOPLEVEL=$(git rev-parse --show-toplevel)
+HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/ensure-worktree.sh"
+if [ ! -x "$HELPER" ]; then
+  echo "fix-report: ensure-worktree.sh missing at $HELPER — run /update-zskills to repair" >&2
+  exit 11
+fi
+FIX_REPORT_TS=$(date -u +%Y%m%d-%H%M%S)
+FIX_REPORT_PIPELINE_ID="fix-report.${FIX_REPORT_TS}"
+FIX_REPORT_PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$FIX_REPORT_PIPELINE_ID")
+WT_PATH=$(bash "$HELPER" \
+  --prefix fix-report \
+  --pipeline-id "$FIX_REPORT_PIPELINE_ID" \
+  --purpose "fix-report finalize; pipeline=${FIX_REPORT_PIPELINE_ID}" \
+  "${FIX_REPORT_TS}")
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "ensure-worktree failed (rc=$RC) for /fix-report" >&2
+  exit "$RC"
+fi
+if [ -n "$WT_PATH" ]; then
+  cd "$WT_PATH" || { echo "fix-report: cd $WT_PATH failed" >&2; exit 1; }
+  export ZSKILLS_PATHS_ROOT="$WT_PATH"  # R3-1 — re-anchor downstream path resolution
+fi
+```
+
 ## Step 1 — Present Summary
 
-Read `SPRINT_REPORT.md` from the repo root. If it doesn't exist, tell the
+Read `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md` from the repo root. If it doesn't exist, tell the
 user to run `/fix-issues` first.
 
 The report contains multiple `## Sprint` sections — one per sprint run.
@@ -112,7 +163,7 @@ Scan every worktree's `.landed` marker for `method: pr`. These come from
 
 - `issue: NNN` — the GitHub issue the PR resolves
 - `pr: <URL>` — the PR URL
-- `status: landed | pr-ready | pr-ci-failing | pr-failed | conflict`
+- `status: landed | pr-ready | pr-ci-failing | pr-failed | conflict | pr-state-unknown | failed | direct-push-failed | direct-verify-failed`
 - `ci: pass | fail | pending | none | skipped`
 - `pr_state: OPEN | MERGED`
 
@@ -132,8 +183,12 @@ PR-landed fixes (sprint YYYY-MM-DD HH:MM):
 - `pr-ci-failing` — PR open but CI failed after max fix attempts
 - `pr-failed` — push succeeded but PR creation failed; show branch name
 - `conflict` — rebase conflict; worktree left clean for the user to resume
+- `pr-state-unknown` — `/land-pr` returned but PR state could not be verified; show PR URL (if any) and direct the user to inspect on GitHub
+- `failed` — generic terminal failure from `/land-pr` (failure-class marker per `failure-protocol.md`); surface the worktree path and `reason` field
+- `direct-push-failed` — direct-landing-mode push to main failed; commit landed on the worktree branch only; surface the worktree path and `reason` field
+- `direct-verify-failed` — direct-landing-mode verification failed before push; nothing landed on main; surface the worktree path and `reason` field
 
-Include PR URLs in the final `FIX_REPORT.md` domain sections so the user
+Include PR URLs in the final `$ZSKILLS_AUDIT_DIR/FIX_REPORT.md` domain sections so the user
 can click through to review each fix.
 
 **STOP.** Wait for the user. They may want to discuss, ask questions about
@@ -159,7 +214,7 @@ For each issue with `User Verify: NEEDED`:
    - What to look at (specific UI element, panel, interaction)
    - Steps to reproduce (open app → navigate → interact → observe)
    - What "correct" looks like (expected appearance or behavior)
-   - URL: `http://localhost:$(bash scripts/port.sh)/`
+   - URL: `http://localhost:$(bash "$ZSKILLS_SKILLS_ROOT/update-zskills/scripts/port.sh")/`
    - The user may be verifying hours later — "check the UI" is useless.
      Be specific: "Open the toolstrip, click the lightning icon, verify
      the Physical Variables panel opens with a table showing V, I, P
@@ -167,7 +222,7 @@ For each issue with `User Verify: NEEDED`:
 3. Run the verification via `/manual-testing` or guide the user through
    manual steps — show the result in the browser
 4. Ask the user: **Pass or Fail?**
-5. Update `SPRINT_REPORT.md` — change `NEEDED` to `PASS (user verified)`
+5. Update `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md` — change `NEEDED` to `PASS (user verified)`
    or `FAIL (reason)`
 
 If an issue fails user verification, move it to a "Failed Verification"
@@ -223,6 +278,11 @@ Skip this step if all fixes were already auto-landed by `/fix-issues auto`.
 - `status: pr-ci-failing` / `pr-failed` / `conflict` — show the user
   the PR URL (if any) and the worktree path; let them decide how to
   resume. Do NOT auto-cherry-pick.
+- `status: failed` / `direct-push-failed` / `direct-verify-failed` —
+  failure-class markers written by the orchestrator (per
+  `failure-protocol.md`) and `/fix-issues` direct mode. Surface these
+  in the report as failed sprints; show the worktree path and
+  reason field. Do NOT auto-cherry-pick.
 
 For cherry-pick mode fixes that haven't been landed yet, continue with
 the steps below.
@@ -250,7 +310,7 @@ For each approved fix that has NOT been landed:
       ```bash
       git stash pop
       ```
-   e. Update `SPRINT_REPORT.md` — mark the fix as landed
+   e. Update `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md` — mark the fix as landed
 5. If declined: skip and move to the next fix
 
 Process fixes **one at a time** — sequential cherry-picks avoid conflicts.
@@ -281,13 +341,13 @@ Then for each approved issue:
    gh issue close <number> --comment "Fixed in <commit-hash>"
    ```
 
-2. Update ALL relevant issue tracker files — scan `plans/*ISSUES*.md`
+2. Update ALL relevant issue tracker files — scan `$ZSKILLS_PLANS_DIR/*ISSUES*.md`
    for the issue number and mark it done (`[x]`, ~~FIXED~~, RESOLVED,
    etc. — match the convention used in each file).
 
    Only update files that actually reference the issue number.
 
-3. Update `SPRINT_REPORT.md` — mark as finalized
+3. Update `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md` — mark as finalized
 
 ## Step 6 — Worktree Cleanup
 
@@ -314,8 +374,17 @@ for wt in $(git worktree list | awk '{print $1}' | tail -n +2); do
       conflict)
         echo "NEEDS ATTENTION: $wt — rebase conflict, needs manual resolution ⚠"
         ;;
+      failed|direct-push-failed|direct-verify-failed)
+        echo "FAILED: $wt — status: $STATUS (failure-class, see reason field) ✗"
+        ;;
+      pr-state-unknown)
+        echo "NEEDS ATTENTION: $wt — PR state unverified (see PR ${PR_URL:-unknown}) ⚠"
+        ;;
+      partial)
+        echo "PARTIAL: $wt — partial landing, see worktree for unlanded commits ⚠"
+        ;;
       *)
-        echo "PARTIAL: $wt — status: $STATUS (has unlanded or unresolved work) ⚠"
+        echo "UNKNOWN: $wt — unrecognized status: $STATUS"
         ;;
     esac
   else
@@ -345,7 +414,9 @@ to remove since the branch is already pushed). For `pr-ready`, remove the worktr
 only — do NOT delete the remote branch (it supports the open PR).
 
 **Never remove** worktrees with `status: pr-ci-failing`, `status: pr-failed`,
-`status: conflict`, `status: partial`, or ACTIVE worktrees (no `.landed`).
+`status: conflict`, `status: partial`, `status: failed`,
+`status: direct-push-failed`, `status: direct-verify-failed`, or ACTIVE
+worktrees (no `.landed`).
 
 After removing SAFE worktrees:
 ```bash
@@ -358,10 +429,9 @@ git worktree remove <path>
 git branch -d <branch-name>   # local branch only; remote branch stays for the PR
 ```
 
-## Step 7 — Write FIX_REPORT.md
+## Step 7 — Write $ZSKILLS_AUDIT_DIR/FIX_REPORT.md
 
-Write `FIX_REPORT.md` to the repo root. Viewable in the browser:
-`http://localhost:$(bash scripts/port.sh)/viewer/?file=FIX_REPORT.md`
+Write `$ZSKILLS_AUDIT_DIR/FIX_REPORT.md` to the repo root.
 
 ### Report structure
 
@@ -403,7 +473,9 @@ not "3 fixes in category" but one per fix.
   synthetic event limitations)
 - **Pre-existing Bugs Discovered** — bugs found during verification,
   not related to sprint fixes (Bug, Found During, Location, Severity)
-- **Test Suite Status** — `Command: npm run test:all` + per-suite counts
+- **Test Suite Status** — `Command: $FULL_TEST_CMD` (canonical form —
+  maintainers: see `references/canonical-config-prelude.md` §1 in the zskills
+  source) + per-suite counts
 
 **Append, don't overwrite** — new items go at the top of each domain
 section. Already-verified items stay as `✅`. Returning from a fix
@@ -411,12 +483,13 @@ tangent shows unchecked `[ ]` items first.
 
 ## Step 8 — Final Status
 
-Mark all processed sprint sections as `[FINALIZED]` in `SPRINT_REPORT.md`:
+Mark all processed sprint sections as `[FINALIZED]` in `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md`:
 - Change `[UNFINALIZED]` → `[FINALIZED YYYY-MM-DD]` for each section
   that was reviewed and approved
 
 Output a final summary:
 
+<!-- allow-hardcoded: (^|[^A-Za-z0-9_])FIX_REPORT\.md reason: illustrative terminal-output fence (no-lang) showing the user-facing summary; the path token references $ZSKILLS_AUDIT_DIR resolved upstream -->
 ```
 Fix-report complete:
   Sprints reviewed: N
@@ -424,7 +497,7 @@ Fix-report complete:
   Skipped by user: N
   Failed verification: N
   Worktrees removed: N
-  Report: FIX_REPORT.md (view at /viewer/?file=FIX_REPORT.md)
+  Report: $ZSKILLS_AUDIT_DIR/FIX_REPORT.md
 ```
 
 ## Key Rules
@@ -447,5 +520,5 @@ Fix-report complete:
   files (`git status -s | grep '^??'`). Use `git stash -u`.
 - **Never remove worktrees with unapplied changes** — the user may want to
   review them later.
-- **Update the report as you go** — `SPRINT_REPORT.md` should reflect the
+- **Update the report as you go** — `$ZSKILLS_REPORTS_DIR/SPRINT_REPORT.md` should reflect the
   current state at all times.

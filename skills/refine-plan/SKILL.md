@@ -1,17 +1,18 @@
 ---
 name: refine-plan
 disable-model-invocation: false
-argument-hint: "<plan-file> [rounds N]"
+argument-hint: "<plan-file> [rounds N] [auto] [<guidance>]"
 description: >-
-  Refine an in-progress plan by reviewing remaining phases against completed
-  work. Dispatches adversarial reviewer and devil's advocate agents to find
-  stale references, invalidated assumptions, and specification gaps — then
-  refines remaining phases until convergence. Completed phases are NEVER
-  modified. Appends a Drift Log and Plan Review section.
-  Usage: /refine-plan <plan-file> [rounds N]
+  Refine an in-progress plan by reviewing remaining phases against
+  completed work. Dispatches reviewer + devil's-advocate agents to surface
+  stale references, invalidated assumptions, and specification gaps, then
+  refines until convergence. Completed phases are NEVER modified. Appends
+  a Drift Log + Plan Review.
+metadata:
+  version: "2026.06.04+478e45"
 ---
 
-# /refine-plan \<plan-file> [rounds N] — Adversarial Plan Refiner
+# /refine-plan \<plan-file> [rounds N] [<guidance>] — Adversarial Plan Refiner
 
 Refines an existing plan that is partially executed. Completed phases
 represent real, shipped work — they are **immutable context**, never
@@ -32,10 +33,99 @@ after refinement.
 
 **Ultrathink throughout.**
 
+## Preflight — top-level dispatch required
+
+This skill internally dispatches reviewer + devil's-advocate + refiner sub-agents in parallel. It MUST run in a context that has the `Agent` (or `Task`) tool available.
+
+Before doing any other work, verify your tool list contains `Agent` or `Task`. If neither is present, STOP and report:
+
+> ERROR: /refine-plan requires top-level Agent dispatch capability. This invocation is running as a subagent (no Agent tool — verified by inspecting your tool list). Subagents cannot dispatch sub-subagents (Anthropic design — https://code.claude.com/docs/en/sub-agents).
+>
+> Re-invoke as one of:
+>   - User slash command: `/refine-plan <plan-file>`
+>   - Top-level `Skill` tool: `Skill(skill="refine-plan", args="<plan-file>")`
+>   - Inline orchestration by a top-level Claude that has `Agent`
+>
+> Do NOT continue. Single-agent inline degradation produces rubber-stamp findings without the adversarial diversity this skill's value depends on. The CLAUDE.md memory anchor `feedback_multi_agent_skills_top_level.md` is the recurring failure mode this preflight catches.
+
+Do not proceed past this preflight without `Agent` access.
+
+## Worktree preamble — ensure isolation when main is protected
+
+Before parsing arguments, ensure a worktree exists when main is protected.
+Dispatch the canonical helper; if `main_protected: true` and the caller is
+in main, the helper creates a worktree and prints its path on stdout
+(empty string when no worktree is required). When non-empty, `cd` into it
+and export `ZSKILLS_PATHS_ROOT` so downstream path-resolution anchors on
+the worktree, not main:
+
+```bash
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+TOPLEVEL=$(git rev-parse --show-toplevel)
+HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/ensure-worktree.sh"
+# Caller-side install-integrity fallback (DA-R3-2): if /update-zskills
+# Step 3 ran as per-file-diff and skipped the new file, the helper itself
+# is missing. Emit an actionable exit-11 message instead of bash's
+# `No such file or directory`.
+if [ ! -x "$HELPER" ]; then
+  echo "refine-plan: ensure-worktree.sh missing at $HELPER — run /update-zskills to repair" >&2
+  exit 11
+fi
+# Resolve $PLAN_FILE and derive $TRACKING_ID before the worktree preamble
+# so the helper's --pipeline-id / positional slug are non-empty. Mirrors
+# the Arguments-section detection rule: first $ARGUMENTS token ending in
+# `.md` is the plan file; resolve bare names via $ZSKILLS_PLANS_DIR.
+# Phase 1's Tracking-fulfillment fence re-uses $TRACKING_ID idempotently.
+if [ -z "${PLAN_FILE:-}" ]; then
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
+  for tok in $ARGUMENTS; do
+    case "$tok" in
+      */*) PLAN_FILE="$tok"; break ;;
+      *.md) PLAN_FILE="$ZSKILLS_PLANS_DIR/$tok"; break ;;
+    esac
+  done
+fi
+if [ -z "${PLAN_FILE:-}" ]; then
+  echo "refine-plan: PLAN_FILE not resolved from \$ARGUMENTS (need a *.md token)" >&2
+  exit 2
+fi
+TRACKING_ID=$(basename "$PLAN_FILE" .md | tr '[:upper:]' '[:lower:]' | tr '_' '-')
+WT_PATH=$(bash "$HELPER" \
+  --prefix refineplan \
+  --pipeline-id "refine-plan.${TRACKING_ID}" \
+  --allow-resume \
+  --purpose "refine-plan auto-worktree; isolate plan refinement from main" \
+  "${TRACKING_ID}")
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "ensure-worktree failed (rc=$RC) for /refine-plan" >&2
+  # rc=3 (poisoned branch): suggest `/create-worktree resume <slug>` or
+  # delete the poisoned branch. rc=11: helper install-integrity — run
+  # `/update-zskills` to repair. Other codes: see helper script header.
+  exit "$RC"
+fi
+if [ -n "$WT_PATH" ]; then
+  cd "$WT_PATH" || { echo "refine-plan: cd $WT_PATH failed" >&2; exit 1; }
+  # R3-1 path-resolution fix: re-anchor zskills-paths.sh under the
+  # worktree so subsequent $ZSKILLS_PLANS_DIR / $ZSKILLS_AUDIT_DIR /
+  # $ZSKILLS_ISSUES_DIR resolutions land in WT, not main. Export (not
+  # just set) so child shells / re-sourcing inherits it.
+  export ZSKILLS_PATHS_ROOT="$WT_PATH"
+fi
+# Empty $WT_PATH means no worktree was created (caller already in one OR
+# main not protected); proceed in cwd. $ZSKILLS_PATHS_ROOT stays unset
+# in that case, so paths fall back to $CLAUDE_PROJECT_DIR as before.
+```
+
 ## Arguments
 
 ```
-/refine-plan <plan-file> [rounds N]
+/refine-plan <plan-file> [rounds N] [auto] [guidance...]
 ```
 
 - **plan-file** (required) — path to the plan `.md` file to refine.
@@ -43,19 +133,92 @@ after refinement.
   process exits early if a round converges (no substantive new issues).
   Default is 2 (not 3 like `/draft-plan`) because this is a refinement
   pass on an existing plan, not blank-slate creation.
+- **auto** (optional positional token) — after the worktree auto-commit
+  in Phase 5 succeeds, dispatch `/land-pr` to push the branch, open a
+  PR, monitor CI, and auto-merge. Without `auto`, the refined plan is
+  committed in the worktree but no PR is opened. Mirrors `auto` in
+  `/run-plan`, `/do`, `/fix-issues`, `/draft-plan`.
 
 **Detection:** scan `$ARGUMENTS` from the start:
-- The **first token** ending in `.md` or containing `/` is the plan file.
-  If the token contains `/`, use as-is; otherwise prepend `plans/`.
-- `rounds` followed by a number sets max cycles.
-- If no plan file is detected, **error:** "No plan file specified.
-  Usage: `/refine-plan <plan-file> [rounds N]`"
+- The **first token** ending in `.md` is the plan file. If the token contains `/`, use as-is; otherwise resolve via `$ZSKILLS_PLANS_DIR/<token>` (sourcing `.claude/skills/update-zskills/scripts/zskills-paths.sh` from the orchestrator's bash fence; falls back to `plans/` when config silent).
+- `rounds` followed by a numeric argument sets max cycles. (`rounds` not followed by a number is treated as guidance text, not the keyword.)
+- `auto` (whitespace-anchored, case-insensitive) sets `AUTO_FLAG=1` for the Phase 5 `/land-pr` dispatch. The token is consumed by the flag parse and does NOT enter guidance text.
+- Any tokens not matched as the plan file or `rounds N` keyword OR the `auto` token are joined with spaces into **guidance text** — prepended to the reviewer + devil's advocate agent prompts in Phase 2 as a "User-driven scope/focus directive" section.
+- Empty guidance preserves today's reviewer/DA prompt output (no behavior change for invocations without trailing guidance tokens).
+- If no plan file is detected, **error:** "No plan file specified. Usage: `/refine-plan <plan-file> [rounds N] [auto] [guidance...]`"
+
+## Argument parser
+
+The single source of truth for argument parsing. One extractable fence
+implements the Detection rules above verbatim — plan-file resolution
+(`$ZSKILLS_PLANS_DIR` must already be sourced, as in the worktree
+preamble), `rounds N`, the `auto` flag, and guidance-tail joining. The
+worktree preamble re-derives `$PLAN_FILE` independently (it runs before
+this fence to seed the helper's pipeline-id); this fence is the canonical
+parse the rest of the skill reads (`ROUNDS_MAX`, `AUTO_FLAG`, `GUIDANCE`).
+
+```bash
+# Inputs: $ARGUMENTS (raw), $ZSKILLS_PLANS_DIR (resolved by the preamble).
+# Outputs: PLAN_FILE, ROUNDS_MAX (default 2), AUTO_FLAG (0/1), GUIDANCE.
+
+# auto — whitespace-anchored, case-insensitive (consumed; not guidance).
+AUTO_FLAG=0
+if [[ "$ARGUMENTS" =~ (^|[[:space:]])[aA][uU][tT][oO]($|[[:space:]]) ]]; then
+  AUTO_FLAG=1
+fi
+
+# plan-file — first token with a `/` (use as-is) else first `*.md`
+# (resolve via $ZSKILLS_PLANS_DIR). Mirrors the worktree-preamble loop.
+if [ -z "${PLAN_FILE:-}" ]; then
+  for tok in $ARGUMENTS; do
+    case "$tok" in
+      */*) PLAN_FILE="$tok"; break ;;
+      *.md) PLAN_FILE="$ZSKILLS_PLANS_DIR/$tok"; break ;;
+    esac
+  done
+fi
+
+# rounds N + guidance tail. Single pass: `rounds` followed by a numeric
+# token sets ROUNDS_MAX (both consumed); `rounds` NOT followed by a number
+# is plain guidance. The plan-file token and the `auto` token are consumed
+# (never guidance). Everything else joins GUIDANCE in order. Default
+# ROUNDS_MAX=2.
+ROUNDS_MAX=2
+GUIDANCE=""
+prev_rounds=0
+for tok in $ARGUMENTS; do
+  # Resolve a pending `rounds` against the current token.
+  if [ "$prev_rounds" -eq 1 ]; then
+    prev_rounds=0
+    case "$tok" in
+      ''|*[!0-9]*) GUIDANCE="${GUIDANCE:+$GUIDANCE }rounds" ;;  # not a number
+      *)           ROUNDS_MAX="$tok"; continue ;;               # rounds N consumed
+    esac
+  fi
+  # Skip the consumed plan-file token.
+  if [ -n "${PLAN_FILE:-}" ]; then
+    case "$tok" in
+      */*)  [ "$tok" = "$PLAN_FILE" ] && continue ;;
+      *.md) [ "$ZSKILLS_PLANS_DIR/$tok" = "$PLAN_FILE" ] && continue ;;
+    esac
+  fi
+  case "$tok" in
+    rounds)              prev_rounds=1; continue ;;  # decided next iteration
+    [aA][uU][tT][oO])    continue ;;                 # auto consumed
+    *) GUIDANCE="${GUIDANCE:+$GUIDANCE }$tok" ;;
+  esac
+done
+# A trailing `rounds` with no following token is guidance.
+[ "$prev_rounds" -eq 1 ] && GUIDANCE="${GUIDANCE:+$GUIDANCE }rounds"
+```
 
 Examples:
 - `/refine-plan plans/EXECUTION_MODES.md`
 - `/refine-plan plans/EXECUTION_MODES.md rounds 3`
-- `/refine-plan THERMAL_PLAN.md` -> reads `plans/THERMAL_PLAN.md`
+- `/refine-plan THERMAL_PLAN.md` -> reads `$ZSKILLS_PLANS_DIR/THERMAL_PLAN.md`
 - `/refine-plan rounds 2 plans/FEATURE.md` -> plan file is `plans/FEATURE.md`, 2 rounds
+- `/refine-plan plans/FOO.md anti-deferral focus`
+- `/refine-plan plans/FOO.md rounds 3 expand audit to all config fields`
 
 ## Phase 1 — Parse Plan
 
@@ -68,11 +231,19 @@ fulfillment file in the MAIN repo. The pipeline subdir follows Option B
 layout: when delegated, parent exports `ZSKILLS_PIPELINE_ID` via env and
 we write into the parent's subdir; when standalone, we own our own subdir:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-refine-plan.$TRACKING_ID}"
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
 printf 'skill: refine-plan\nid: %s\nplan: %s\nstatus: started\ndate: %s\n' \
-  "$TRACKING_ID" "$PLAN_FILE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$PLAN_FILE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.refine-plan.$TRACKING_ID"
 ```
 
@@ -126,6 +297,8 @@ Dispatch two agents simultaneously. Both receive:
 - Completed phases clearly marked as **READ-ONLY CONTEXT** (not review targets)
 - Remaining phases as the **REVIEW TARGET**
 - The parsed state file path (`/tmp/refine-plan-parsed-<slug>.md`)
+
+**If guidance was supplied** (positional-tail tokens after the plan file and `rounds N`, joined with spaces): prepend a `User-driven scope/focus directive:` section to BOTH the reviewer and devil's advocate agent prompts, containing the guidance text verbatim. Agents treat this as priming context that shapes WHAT they pressure-test — NOT as factual claims they should act on without verification (verify-before-fix discipline still applies). If guidance is empty, the agent prompts are unchanged from today's output.
 
 ### Establishing current reality (preamble — both agents)
 
@@ -213,6 +386,21 @@ these six dimensions:
    phases cover all work items? Are criteria still valid given what
    completed phases actually produced?
 
+7. **Numeric target arithmetic** — for every numeric acceptance target
+   (line counts, file counts, heading counts, commit counts, test counts,
+   extracted-range sizes), re-derive the expected value arithmetically
+   from the plan's stated extraction rules and current source state, then
+   compare against the plan's acceptance band. Flag any drift >10% as a
+   stale numeric target. This is the dimension that catches
+   plan-authoring arithmetic errors — e.g., "SKILL.md line count 340-380
+   after extraction" when the math gives 278, or "expected ~620 lines"
+   when the range is actually 661. Always flag even if the intent is
+   clear — a stale numeric band in an acceptance criterion forces the
+   implementing agent to either reject correct work or log "non-blocking
+   plan-text issue" (both of which are failure modes). Example
+   verification: `echo "417 - 94 - 60 + 15 = $((417-94-60+15))"` — produce
+   the exact arithmetic as your Verification line.
+
 Each finding must be **specific and actionable**: cite the exact section,
 line, or reference that's wrong and what it should say instead.
 
@@ -254,6 +442,21 @@ given what's already been built. Checks these six dimensions:
    with completed work. What interfaces exist between completed and
    remaining phases? Are they compatible?
 
+7. **Numeric target arithmetic (adversarial)** — same as reviewer
+   dimension 7, but from an adversarial stance: *find* numeric targets
+   the plan states that are unreachable given the plan's own extraction
+   rules. Past failure (RESTRUCTURE_RUN_PLAN, 2026-04-19): three phases
+   shipped with acceptance bands arithmetically unreachable (Phase 1
+   340-380 vs actual 277; Phase 3 850-950 vs 1057; Phase 4 700-900 vs
+   1534). Each was caught post-hoc by implementation agents who flagged
+   "plan-text issue, non-blocking." All three would have been caught by
+   arithmetic verification at refine-plan time. Do the math. If the
+   plan's "remove 154 lines, add 15, expect 357" doesn't balance, say
+   so. Example verification: `"$PYTHON" -c "print(417-94-60+15)"` (resolve
+   `$PYTHON` via the config prelude first — bare `python3` is the broken MS
+   Store stub on Windows, #1083) or equivalent bash arithmetic
+   (`echo $((417-94-60+15))`).
+
 Each finding must be **specific and actionable** — not generic concerns.
 "Phase 3 might be complex" is useless. "Phase 3 says 'implement the
 export pipeline' but doesn't specify the serialization format, and
@@ -279,9 +482,17 @@ append).
 
 After both agents return, create the review step marker:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-refine-plan.$TRACKING_ID}"
-printf 'round: %s\ncompleted: %s\n' "$ROUND" "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'round: %s\ncompleted: %s\n' "$ROUND" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.refine-plan.$TRACKING_ID.review"
 ```
 
@@ -348,18 +559,16 @@ Output is the updated remaining phases only. Write the refined text to
 
 ## Phase 4 — Convergence Check
 
+> Convergence is the **orchestrator's judgment**, not the refiner's self-call. Do NOT accept "CONVERGED" from the refiner agent as authoritative — the refiner just refined; it is biased toward declaring its own work done. This is a recurring failure mode in practice.
+
 After each round of review + refinement:
 
-1. **Count substantive issues** — how many findings from the reviewer and
-   devil's advocate were real problems (fixed by the refiner), not false
-   positives (justified by the refiner)?
+1. Count remaining substantive issues from the refiner's disposition table (Justified-not-fixed entries plus any gaps the refinement introduced).
 
 2. **Check convergence:**
-   - **0 substantive issues** -> converged. Proceed to Phase 5.
-   - **Substantive issues remain AND rounds < max** -> back to Phase 2
-     with the refined draft as the new input.
-   - **Max rounds reached** -> proceed to Phase 5 with a
-     "remaining concerns" note listing unresolved issues.
+   - **0 substantive issues** -> converged -> next phase.
+   - **>0 substantive issues AND rounds < max** -> another review+refine cycle, back to Phase 2 with the refined draft as the new input. Honor the user's rounds budget; don't stop early.
+   - **Only short-circuit before max rounds when remaining substantive issues are genuinely 0.**
 
 3. **Track round history** — record each round's finding counts and
    resolutions. This goes into the Plan Review section in Phase 5.
@@ -444,18 +653,172 @@ Append a `## Plan Review` section after the Drift Log. Document:
 | 2     | 1 issue           | 0 issues                  | 0           | Converged|
 ```
 
+### Auto-commit the plan file (if in a worktree)
+
+After appending the Plan Review section, when `$TOPLEVEL` is a worktree
+(not main), stage and commit `$PLAN_FILE` so the refined plan is captured
+on the feature branch rather than left dirty in main. This pairs with the
+preamble's structural isolation:
+
+```bash
+# Self-contained; belt-and-suspenders cd in case WT_PATH was set above.
+[ -n "${WT_PATH:-}" ] && cd "$WT_PATH" 2>/dev/null || true
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+TOPLEVEL=$(git rev-parse --show-toplevel)
+if [ "$TOPLEVEL" != "$MAIN_ROOT" ]; then
+  # Re-source path-config under the worktree root so $ZSKILLS_PLANS_DIR
+  # etc resolve to TOPLEVEL/... rather than $CLAUDE_PROJECT_DIR/... — R3-1.
+  # Belt-and-suspenders: the preamble already exported this, but the
+  # fence re-exports in case the preamble code path was bypassed
+  # (e.g., caller-in-worktree, where WT_PATH was empty but TOPLEVEL is
+  # already a worktree — we want paths anchored on TOPLEVEL).
+  export ZSKILLS_PATHS_ROOT="$TOPLEVEL"
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
+
+  # R3-1 path-remap: if $PLAN_FILE was computed BEFORE the preamble set
+  # $ZSKILLS_PATHS_ROOT (e.g., a stale value cached in the caller's
+  # argument-resolution block), it may still be MAIN-anchored. Re-anchor
+  # to TOPLEVEL. This is the load-bearing remap.
+  case "$PLAN_FILE" in
+    "$MAIN_ROOT"/*) PLAN_FILE="$TOPLEVEL/${PLAN_FILE#"$MAIN_ROOT/"}" ;;
+  esac
+
+  # Portable FILE_REL (DA-R2-1, R3-6: adapted from warn-config-drift.sh:181-203).
+  FILE_REL=""
+  if FILE_REL=$(realpath --relative-to="$TOPLEVEL" "$PLAN_FILE" 2>/dev/null) \
+       && [ -n "$FILE_REL" ]; then
+    case "$FILE_REL" in /*) FILE_REL="" ;; esac
+  fi
+  if [ -z "$FILE_REL" ]; then
+    ABS_FILE=$(cd "$(dirname "$PLAN_FILE")" 2>/dev/null && pwd)/$(basename "$PLAN_FILE")
+    case "$ABS_FILE" in
+      "$TOPLEVEL"/*) FILE_REL="${ABS_FILE#"$TOPLEVEL"/}" ;;
+      *) echo "refine-plan: cannot normalize $PLAN_FILE vs $TOPLEVEL" >&2; exit 1 ;;
+    esac
+  fi
+  # Out-of-tree guard (DA-R2-5). After the path-remap above, FILE_REL
+  # should never be `../*` for legitimate inputs; if it is, fail loud
+  # (something is wrong with the caller's resolution).
+  case "$FILE_REL" in
+    /*|../*) echo "refine-plan: $PLAN_FILE is outside worktree $TOPLEVEL" >&2; exit 1 ;;
+  esac
+
+  git -C "$TOPLEVEL" add "$FILE_REL"
+  STAGED=$(git -C "$TOPLEVEL" diff --cached --name-only)
+  if [ "$STAGED" != "$FILE_REL" ]; then
+    echo "refine-plan: unexpected staged set: $STAGED (expected $FILE_REL only)" >&2
+    exit 1
+  fi
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  fi
+
+  # Per-skill commit subject (R2-F8: case-stmt, not table cell).
+  BASE=$(basename "$FILE_REL" .md)
+  case "refine-plan" in
+    draft-plan)  COMMIT_MSG_SUBJECT="docs(plans): draft $BASE" ;;
+    refine-plan) COMMIT_MSG_SUBJECT="docs(plans): refine $BASE" ;;
+    draft-tests) COMMIT_MSG_SUBJECT="docs(tests): draft test specs for $BASE" ;;
+  esac
+
+  if [ -n "$COMMIT_CO_AUTHOR" ]; then
+    git -C "$TOPLEVEL" commit --trailer "Co-Authored-By: $COMMIT_CO_AUTHOR" -m "$COMMIT_MSG_SUBJECT"
+  else
+    git -C "$TOPLEVEL" commit -m "$COMMIT_MSG_SUBJECT"
+  fi
+fi
+```
+
+### Auto-land via /land-pr (when `auto` was passed)
+
+Issue #581: in projects with `execution.landing: pr` +
+`main_protected: true`, the refined plan file is committed in the
+worktree (above) but never reaches main without a `/land-pr` dispatch.
+When the user passed the `auto` positional token, dispatch `/land-pr` so
+the branch pushes, a PR opens, CI runs, and auto-merge lands the refined
+plan on main. Without `auto`, the worktree commit stands and the caller
+lands manually.
+
+```bash
+if [ "${AUTO_FLAG:-0}" = "1" ] && [ "$TOPLEVEL" != "$MAIN_ROOT" ]; then
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  fi
+  BRANCH_NAME=$(git -C "$TOPLEVEL" rev-parse --abbrev-ref HEAD)
+  SLUG="$TRACKING_ID"
+  PR_TITLE="docs(plans): refine $(basename "$PLAN_FILE" .md) via /refine-plan"
+  BODY_FILE="/tmp/pr-body-refine-plan-${SLUG}-$$.md"
+  RESULT_FILE="/tmp/land-pr-result-refine-plan-${SLUG}-$$.txt"
+  cat > "$BODY_FILE" <<BODY
+## Summary
+
+\`/refine-plan\` updated \`$PLAN_FILE\` via $ROUND round(s) of adversarial
+review (reviewer + devil's-advocate + refiner). Completed phases were
+NOT modified (checksum-gated). Pending phases were refined; \`## Drift
+Log\` and \`## Plan Review\` sections appended.
+
+## Test plan
+
+- [x] Refined plan committed on the refine-plan branch (worktree-isolated)
+- [x] Completed-phase byte-identity verified via Phase-1 checksums
+- [ ] No functional tests — this PR ships a plan document only; CI will
+      run skill-conformance / hook / fixture suites
+BODY
+  LAND_ARGS="--branch=$BRANCH_NAME --title=\"$PR_TITLE\" --body-file=$BODY_FILE --result-file=$RESULT_FILE --landed-source=refine-plan --worktree-path=$TOPLEVEL --tracking-id=refine-plan.$SLUG --auto"
+
+  # Skill: { skill: "land-pr", args: "$LAND_ARGS" }
+
+  # Allow-list parse the /land-pr result (canonical caller-loop pattern —
+  # never `source`). See skills/land-pr/references/caller-loop-pattern.md.
+  if [ -f "$RESULT_FILE" ]; then
+    declare -A LP
+    while IFS='=' read -r KEY VALUE; do
+      case "$KEY" in
+        STATUS|PR_URL|PR_NUMBER|CI_STATUS|PR_STATE|REASON)
+          LP["$KEY"]="$VALUE" ;;
+        "") ;;
+        *) ;;  # unknown keys ignored (forward-compat)
+      esac
+    done < "$RESULT_FILE"
+    echo "/land-pr: STATUS=${LP[STATUS]:-?} CI_STATUS=${LP[CI_STATUS]:-?} PR=${LP[PR_URL]:-none}" >&2
+    rm -f "$RESULT_FILE"
+  else
+    echo "WARN: /refine-plan: /land-pr produced no result file at $RESULT_FILE" >&2
+  fi
+fi
+```
+
 ### Post-write tracking
 
 After writing the updated plan file, create the finalize step marker and
 update the fulfillment file to complete:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-refine-plan.$TRACKING_ID}"
-printf 'completed: %s\n' "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'completed: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.refine-plan.$TRACKING_ID.finalize"
 
 printf 'skill: refine-plan\nid: %s\nplan: %s\nstatus: complete\ndate: %s\n' \
-  "$TRACKING_ID" "$PLAN_FILE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$PLAN_FILE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.refine-plan.$TRACKING_ID"
 ```
 
@@ -487,9 +850,7 @@ printf 'skill: refine-plan\nid: %s\nplan: %s\nstatus: complete\ndate: %s\n' \
   mandate to fix. It's a signal to scrutinize harder. Devil's advocate
   findings are *especially* prone to confidently-false empirical claims
   because the role incentivizes plausibility, not truth.
-- **Convergence means no new substantive issues.** Not "the same issues
-  rephrased." If the devil's advocate keeps finding real new problems, the
-  plan isn't ready.
+- **Convergence is the orchestrator's call** based on the refiner's disposition table, not the refiner's self-declaration. Run all budgeted rounds unless issues drop to 0.
 - **Write parsed state AND findings to /tmp/ files.** Context compaction
   will degrade in-memory state across multiple rounds. The `/tmp/` files
   persist through all phases. Read them if context is lost.

@@ -4,12 +4,15 @@ disable-model-invocation: true
 description: >-
   Safe commit workflow with optional scope hint. Inventories all changes,
   classifies related vs. unrelated files, traces dependencies, protects
-  other agents' work, and optionally pushes or lands worktree commits.
-  Usage: /commit [pr] [scope] [push|land]
-argument-hint: "[pr] [scope] [push|land]"
+  other agents' work, and optionally pushes, lands worktree commits, or
+  opens a PR via /land-pr. Positional auto enables auto-merge (PR mode
+  only).
+argument-hint: "[pr] [scope] [push|land] [auto]"
+metadata:
+  version: "2026.06.03+21acf7"
 ---
 
-# /commit [pr] [scope] [push|land] — Safe Commit Workflow
+# /commit [pr] [scope] [push|land] [auto] — Safe Commit Workflow
 
 Commit current work without picking up or harming unrelated changes.
 
@@ -25,13 +28,107 @@ Commit current work without picking up or harming unrelated changes.
 **Parsing:** `pr` is recognized ONLY when it is the **FIRST token** in
 `$ARGUMENTS`. This prevents false-triggering on scope hints that contain
 "pr" mid-string. `push` and `land` are reserved keywords for non-PR mode.
+When no explicit mode token is supplied, the skill consults
+`execution.landing` in `.claude/zskills-config.json` to pick the default
+(see the config-driven default-mode block below).
 
 ```bash
 FIRST_TOKEN=$(echo "$ARGUMENTS" | awk '{print $1}')
+# Positional `auto` token (case-insensitive). Recognized ONLY in PR mode
+# (`/commit pr auto` or — via the config-default-to-pr branch below —
+# `/commit auto`). Matches the convention in /run-plan, /fix-issues, /do.
+# The token never falls through to SCOPE_HINT (stripped in both PR-mode
+# parse paths). Setting AUTO_FLAG outside PR mode is a no-op — `push`
+# and `land` modes do not consult it.
+AUTO_FLAG=0
+if [[ "$ARGUMENTS" =~ (^|[[:space:]])([aA][uU][tT][oO])($|[[:space:]]) ]]; then
+  AUTO_FLAG=1
+fi
 if [[ "$FIRST_TOKEN" == "pr" ]]; then
   # PR subcommand mode
   SCOPE_HINT=$(echo "$ARGUMENTS" | cut -d' ' -f2-)  # rest after 'pr' (may be empty)
+  # Strip the positional `auto` token from SCOPE_HINT so it does not leak
+  # into the PR title / scope-hint downstream. Match `auto` as a
+  # whitespace-bounded token (case-insensitive).
+  SCOPE_HINT=$(echo "$SCOPE_HINT" | sed -E 's/(^|[[:space:]])[aA][uU][tT][oO]($|[[:space:]])/\1\2/g' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/ /g')
   # ... see Phase 6 (PR mode) below
+fi
+```
+
+**Config-driven default mode (when no explicit mode token is given):**
+
+If `$ARGUMENTS` contains no explicit mode token (`pr` as first token, or
+`push`/`land` anywhere), read `execution.landing` from
+`.claude/zskills-config.json` to pick the default. This mirrors the
+landing-mode resolution in `/run-plan`, `/fix-issues`, and `/do` so
+projects with `execution.landing: "pr"` (the default preset, which also
+sets `main_protected: true`) get PR mode for `/commit` without users
+needing to retype `pr` every time. Bash regex only — no jq, matching the
+co-author read in Phase 5.
+
+```bash
+# Detect any explicit mode signal in the arguments. `pr` is first-token-only
+# (to avoid false-triggering on scope hints); `push` and `land` are
+# recognized anywhere (matching their parsing throughout the rest of this
+# skill, e.g., `/commit skill updates push`).
+HAS_EXPLICIT_MODE=0
+if [[ "$FIRST_TOKEN" == "pr" ]]; then
+  HAS_EXPLICIT_MODE=1
+elif [[ "$ARGUMENTS" =~ (^|[[:space:]])(push|land)($|[[:space:]]) ]]; then
+  HAS_EXPLICIT_MODE=1
+fi
+
+if [ "$HAS_EXPLICIT_MODE" -eq 0 ]; then
+  # No explicit mode — consult execution.landing from config.
+  CONFIG_FILE=".claude/zskills-config.json"
+  if [ -f "$CONFIG_FILE" ]; then
+    CONFIG_CONTENT=$(cat "$CONFIG_FILE")
+    if [[ "$CONFIG_CONTENT" =~ \"landing\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
+      CFG_LANDING="${BASH_REMATCH[1]}"
+      case "$CFG_LANDING" in
+        pr)
+          # Treat as `/commit pr` — drop into PR subcommand mode below.
+          # SCOPE_HINT keeps any scope words from $ARGUMENTS (no `pr` prefix
+          # to strip, since the user didn't type it). Strip the positional
+          # `auto` token (AUTO_FLAG was already set above) so it does not
+          # leak into the PR title / downstream scope-hint usage.
+          SCOPE_HINT=$(echo "$ARGUMENTS" | sed -E 's/(^|[[:space:]])[aA][uU][tT][oO]($|[[:space:]])/\1\2/g' | sed -E 's/^[[:space:]]+|[[:space:]]+$//g; s/[[:space:]]+/ /g')
+          DEFAULT_MODE="pr"
+          ;;
+        direct|"")
+          # Commit-only default — current behavior preserved.
+          DEFAULT_MODE="commit"
+          ;;
+        cherry-pick)
+          # `/commit land` is the cherry-pick subcommand for landing
+          # worktree commits onto main, NOT a default-mode selector. A
+          # config of `cherry-pick` here is almost certainly a misconfig
+          # (the user probably wanted `pr` or `direct`). Surface loudly
+          # rather than silently picking a behavior.
+          echo "ERROR: execution.landing=\"cherry-pick\" is not a valid default for /commit." >&2
+          echo "  /commit land is the cherry-pick subcommand for landing worktree" >&2
+          echo "  commits onto main; it is NOT a default-mode selector. Set" >&2
+          echo "  execution.landing to \"pr\" or \"direct\" in" >&2
+          echo "  .claude/zskills-config.json, or invoke /commit land explicitly." >&2
+          exit 1
+          ;;
+        *)
+          # Unknown value — fall back to commit-only.
+          DEFAULT_MODE="commit"
+          ;;
+      esac
+    else
+      DEFAULT_MODE="commit"
+    fi
+  else
+    DEFAULT_MODE="commit"
+  fi
+
+  # If config says `pr`, behave exactly as `/commit pr` from here on:
+  # skip Phases 1–5 and run modes/pr.md end-to-end.
+  if [ "$DEFAULT_MODE" = "pr" ]; then
+    FIRST_TOKEN="pr"  # so downstream "is FIRST_TOKEN pr?" branches engage
+  fi
 fi
 ```
 
@@ -39,6 +136,11 @@ Disambiguation:
 - `/commit pr` → PR mode (first token is `pr`)
 - `/commit pr comments fix` → PR mode (first token is `pr`), scope hint: "comments fix"
 - `/commit fix pr format` → scope hint "fix pr format", regular commit (first token is "fix")
+- `/commit` with `execution.landing: "pr"` in config → PR mode (config default)
+- `/commit` with `execution.landing: "direct"` or no config → commit-only (preserved default)
+- `/commit push` or `/commit land` always overrides config — explicit wins
+- `/commit pr auto` → PR mode + auto-merge via `/land-pr --auto`
+- `/commit auto` (config default = pr) → PR mode + auto-merge
 
 Examples:
 - `/commit` → scope: *(none)*, action: commit
@@ -47,8 +149,12 @@ Examples:
 - `/commit push` → scope: *(none)*, action: commit + push
 - `/commit land` → scope: *(none)*, action: land
 - `/commit parser fixes land` → scope: "parser fixes", action: land
-- `/commit pr` → action: PR mode (push + create PR)
+- `/commit pr` → action: PR mode (push + create PR; settles at `pr-ready`)
 - `/commit pr fix pr comments` → PR mode, scope hint: "fix pr comments"
+- `/commit pr auto` → PR mode + auto-merge (passes `--auto` to `/land-pr`)
+- `/commit auto` (config default = pr) → PR mode + auto-merge
+
+PR subcommand behavior is defined in [modes/pr.md](modes/pr.md); land behavior in [modes/land.md](modes/land.md).
 
 ## Phase 1 — Inventory
 
@@ -164,10 +270,45 @@ For every file classified as "related":
      just parrot it — write a proper commit message)
 
 2. **Run tests if code was staged** — if any staged files are code (`.js`,
-   `.css`, `.html`, `.rs`), run `npm run test:all` before committing. All
-   suites must pass. If tests fail after two fix attempts on the same error,
+   `.css`, `.html`, `.rs`), run the full test suite before committing using
+   the canonical capture idiom:
+
+   ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   if [ -z "$FULL_TEST_CMD" ]; then
+     echo "ERROR: testing.full_cmd not configured. Run /update-zskills." >&2
+     exit 1
+   fi
+   TEST_OUT="/tmp/zskills-tests/$(basename "$(pwd)")"
+   mkdir -p "$TEST_OUT"
+   $FULL_TEST_CMD > "$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}" 2>&1
+   ```
+
+   Read `"$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}"` to check
+   results. All suites must pass. If tests fail, read the captured output
+   file to diagnose. If tests fail after two fix attempts on the same error,
    STOP and report to the user (CLAUDE.md: "NEVER thrash on a failing fix").
    Skip this step for content-only commits (`.md`, `.jpg`, `.png`, logs).
+
+2.5. **Skill-version bump check.** For every staged file under
+   `skills/<owner>/...` or `block-diagram/<owner>/...`, verify each affected
+   skill's `metadata.version` was correctly bumped (date refreshed AND hash
+   matches recomputed projection):
+
+   ```bash
+   bash "$CLAUDE_PROJECT_DIR/scripts/skill-version-stage-check.sh" || {
+     echo "STOP: skill version check failed; see message above." >&2
+     exit 1
+   }
+   ```
+
+   Exit non-zero halts `/commit` until the agent fixes. The script's STOP
+   message includes the exact bump command for each affected skill.
 
 3. **Dispatch a fresh agent to review the staged changes before committing.**
    The agent receives `git diff --cached` and the proposed commit message.
@@ -181,7 +322,9 @@ For every file classified as "related":
    you have selection bias. A fresh agent catches files you missed or
    included by mistake.
 
-   **The reviewer is READ-ONLY.** Include this verbatim in the dispatch prompt:
+   **Dispatch shape.** Use the `Agent` tool with `subagent_type: "verifier"`. The dispatch prompt MUST include the verbatim preamble: `"You are reviewing the staged diff. Read-only review — do NOT git stash, checkout, restore, reset, add, rm, commit, push, merge, rebase, cherry-pick, revert, tag, or branch -D. Do NOT edit, write, or delete any file. Read the diff, run any read-only checks (git diff, git log, git show), and report concerns or approve."` After the dispatch returns, pipe `$VERIFIER_RESPONSE` through `bash "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-response-validate.sh"`; on exit 1 STOP without committing.
+
+   **The reviewer is READ-ONLY.** Include this verbatim in the dispatch prompt (defense-in-depth, preserved alongside the Dispatch-shape preamble above):
 
    > You are read-only. Allowed: Read files, run read-only git (`diff`, `log`,
    > `show`, `show-ref`, `ls-files`, `ls-remote`, `status`), run existing
@@ -191,19 +334,79 @@ For every file classified as "related":
    > (Past failure: reviewer ran `git stash -u && test && git stash pop`; the
    > pop silently unstaged the caller's staged files.)
 
+   **Layer 3 — verifier response validation.** Immediately after the dispatch returns:
+
+   ```bash
+   printf '%s' "$VERIFIER_RESPONSE" | bash "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-response-validate.sh"
+   VALIDATE_EXIT=$?
+   ```
+
+   On `VALIDATE_EXIT=1` — STOP without committing. Do NOT stage anything else, do NOT amend, do NOT proceed to step 4. Emit:
+
+   ```
+   STOP: verifier returned without meaningful results.
+
+   $(cat /tmp/last-validate-stderr)
+
+   This is a verification FAIL, not a license to commit. Resolve the
+   verifier failure (re-dispatch only after confirming the verifier
+   agent file is installed: .claude/agents/verifier.md exists; bash
+   $CLAUDE_PROJECT_DIR/.claude/hooks/inject-bash-timeout.sh < /dev/null
+   exits 0). If the verifier agent is missing, run /update-zskills.
+   ```
+
    If the agent raises concerns: **STOP.** Report the concerns to the user.
    Do not commit until concerns are resolved.
 
-   If the agent approves: proceed to step 4.
+   If the agent approves AND `VALIDATE_EXIT=0`: proceed to step 4.
 
-4. Commit using a HEREDOC for clean formatting:
+4. Resolve the Co-Authored-By trailer from config, then commit.
+
+   The trailer value lives in `.claude/zskills-config.json` under
+   `commit.co_author`. Source the canonical helper to populate
+   `$COMMIT_CO_AUTHOR`. If the field is absent or the file is missing,
+   `$COMMIT_CO_AUTHOR` is empty — that's a valid consumer opt-out
+   (no Co-Authored-By trailer):
+
    ```bash
-   git commit -m "$(cat <<'EOF'
-   <type>: <message>
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   ```
 
-   Co-Authored-By: Claude Opus 4.6 (1M context) <noreply@anthropic.com>
+   Commit using a HEREDOC for clean formatting. The heredoc delimiter
+   **must stay quoted (`<<'EOF'`)** so that any `$(...)`, backticks, or
+   `$VAR` substrings that happen to appear in `<type>` or `<message>`
+   are treated as literal text rather than executed by the shell. The
+   trailer is injected separately via `git commit --trailer`, which
+   handles RFC 5322 formatting and keeps `$COMMIT_CO_AUTHOR` out of the
+   heredoc body entirely. Emit the trailer ONLY if `$COMMIT_CO_AUTHOR`
+   is non-empty:
+
+   ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   if [ -n "$COMMIT_CO_AUTHOR" ]; then
+     git commit \
+       --trailer "Co-Authored-By: $COMMIT_CO_AUTHOR" \
+       -m "$(cat <<'EOF'
+   <type>: <message>
    EOF
    )"
+   else
+     git commit \
+       -m "$(cat <<'EOF'
+   <type>: <message>
+   EOF
+   )"
+   fi
    ```
 
 5. Verify:
@@ -234,157 +437,15 @@ and ask what to do.
 
 ## Phase 6 (PR subcommand) — PR Mode (if `pr` is the first token)
 
-**This phase runs INSTEAD OF Phases 1–5 when `pr` is the first token.**
-It pushes the current branch and creates a PR to main.
+When the first argument token is `pr`, this flow replaces Phases 1–5.
 
-**Step 1 — Pre-check: clean working tree required:**
-```bash
-DIRTY=$(git status --porcelain 2>/dev/null)
-if [ -n "$DIRTY" ]; then
-  echo "ERROR: Working tree has uncommitted changes."
-  echo "Run \`/commit\` first to create a commit, then \`/commit pr\` to push and create the PR."
-  exit 1
-fi
-```
-
-**Step 2 — Branch guard:**
-```bash
-BRANCH=$(git rev-parse --abbrev-ref HEAD)
-if [[ "$BRANCH" == "main" || "$BRANCH" == "master" ]]; then
-  echo "ERROR: Cannot create PR from main. Create a feature branch first."
-  exit 1
-fi
-```
-
-**Step 3 — Rebase onto latest main before pushing:**
-```bash
-git fetch origin main
-git rebase origin/main
-if [ $? -ne 0 ]; then
-  echo "ERROR: Rebase conflict. Resolve manually, then re-run \`/commit pr\`."
-  exit 1
-fi
-```
-
-**Step 4 — Push:**
-```bash
-git push -u origin "$BRANCH"
-```
-
-**Step 5 — Create PR:**
-```bash
-# PR title: strip branch prefix, convert hyphens to spaces
-BRANCH_SHORT="${BRANCH##*/}"  # remove prefix like feat/
-PR_TITLE=$(echo "$BRANCH_SHORT" | tr '-' ' ' | sed 's/\b./\u&/g')
-# Body: recent commits since divergence from origin/main (not local main — may be stale after rebase)
-PR_BODY=$(git log origin/main..HEAD --format='- %h %s' | head -15)
-
-EXISTING_PR=$(gh pr list --head "$BRANCH" --json number --jq '.[0].number' 2>/dev/null)
-if [ -n "$EXISTING_PR" ]; then
-  PR_URL=$(gh pr view "$EXISTING_PR" --json url --jq '.url')
-  echo "PR already exists: $PR_URL"
-else
-  PR_URL=$(gh pr create --base main --head "$BRANCH" \
-    --title "$PR_TITLE" --body "$PR_BODY")
-  echo "Created PR: $PR_URL"
-fi
-```
-
-**Step 6 — Poll CI checks (report only, no fix cycle):**
-```bash
-if [ -n "$PR_URL" ]; then
-  PR_NUMBER=$(gh pr view "$PR_URL" --json number --jq '.number')
-  CHECK_COUNT=0
-  for _i in 1 2 3; do
-    CHECK_COUNT=$(gh pr checks "$PR_NUMBER" --json name --jq 'length' 2>/dev/null || echo "0")
-    [ "$CHECK_COUNT" != "0" ] && break
-    sleep 10
-  done
-  if [ "$CHECK_COUNT" != "0" ]; then
-    # `gh pr checks --watch` exit code is unreliable across gh versions
-    # (can return 0 even when a check failed). Use --watch only to block
-    # until completion; then re-check with `gh pr checks` (no --watch),
-    # which DOES signal via exit code reliably.
-    timeout 600 gh pr checks "$PR_NUMBER" --watch 2>/dev/null
-    if gh pr checks "$PR_NUMBER" >/dev/null 2>&1; then
-      echo "CI checks passed."
-    else
-      echo "CI checks failed. Run /verify-changes to diagnose."
-    fi
-  fi
-fi
-```
-
-Note: `PR_NUMBER` is derived from `$PR_URL` returned by `gh pr create` or
-`gh pr view "$EXISTING_PR"` — NOT via a bare `gh pr view` call (which relies
-on ambient branch autodetect and is subject to race conditions).
-
-**PR mode does NOT:**
-- Dispatch fix agents for CI failures
-- Write `.landed` markers
-- Run Phases 1–5 (all commits must already exist — clean tree is required)
-
-**After Step 6, exit.** Skip Phases 1–5 and 7.
+**Read [modes/pr.md](modes/pr.md) in full and follow its procedure
+end-to-end. Do not proceed until you have read that file.**
 
 ## Phase 7 — Land (if `land` argument)
 
-Only if `land` was in the arguments.
-This is for landing worktree work onto main via cherry-pick.
-
-**Pre-checks:**
-- Confirm we're in a worktree (not main). If on main, stop and explain.
-- Ensure all worktree changes are committed first (run Phases 1-5 if needed).
-
-**Steps:**
-
-1. **Identify commits to land:**
-   ```bash
-   git log --oneline main..HEAD
-   ```
-   Present the list to the user for approval.
-
-2. **Switch to main repo and inventory:**
-   ```bash
-   cd <main-repo-path>
-   git status -s
-   ```
-   Do NOT stash — it can silently merge or lose other sessions' work. Let
-   git's overlap detection handle it in step 3.
-
-3. **Cherry-pick approved commits (try-without-stash):**
-   ```bash
-   git cherry-pick <commit-hash>
-   ```
-   One at a time. On any refusal or conflict: **STOP** and report to the
-   user. Do not force-resolve, stash, or `--abort` without asking — the
-   conflict state preserves evidence.
-
-4. (No stash restore — we never stashed.)
-
-5. **Run tests after cherry-picks land:**
-   ```bash
-   npm run test:all
-   ```
-   If tests fail, report to the user. Do NOT attempt to fix — the
-   cherry-picked code was already tested in the worktree. A failure here
-   means a main-specific conflict that needs human judgment.
-
-6. **Write `.landed` marker** on the worktree (so `/fix-report` knows
-   it's safe to remove):
-   ```bash
-   cat <<LANDED | bash scripts/write-landed.sh "<worktree-path>"
-   status: full
-   date: $(TZ=America/New_York date -Iseconds)
-   source: commit-land
-   commits: <list of cherry-picked hashes>
-   LANDED
-   ```
-
-7. **Verify:**
-   ```bash
-   git status -s
-   git log --oneline -5
-   ```
+**Read [modes/land.md](modes/land.md) in full and follow its procedure
+end-to-end. Do not proceed until you have read that file.**
 
 ## Key Rules
 

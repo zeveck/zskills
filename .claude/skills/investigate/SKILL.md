@@ -1,14 +1,16 @@
 ---
 name: investigate
 disable-model-invocation: false
-argument-hint: "<description or #issue>"
+argument-hint: "<description> | #<issue>"
 description: >-
-  Deep debugging for complex bugs. Enforces a disciplined workflow:
+  Deep debugging for one complex bug at a time. Disciplined workflow:
   reproduce, trace, state root cause, fix, verify. The agent must PROVE
-  it understands the root cause before writing any fix.
+  root-cause understanding before writing a fix.
+metadata:
+  version: "2026.06.03+ce9bb4"
 ---
 
-# /investigate \<description or #issue> — Root-Cause Debugging
+# /investigate \<description> | #<issue> — Root-Cause Debugging
 
 Systematic investigation of a single bug that's too complex for batch
 fixing. Enforces discipline: you must SEE the bug, TRACE the cause,
@@ -54,6 +56,45 @@ Examples:
    interpreted as "clear canvas" instead of "reset mappings to defaults"
    because only the title was read).
 
+   **Claim the issue (when the input IS an issue number).** `/investigate`
+   has no pipeline id of its own, so synthesize one and acquire the
+   `claim-issue.sh` claim BEFORE any reproduction work — this prevents a
+   concurrent `/fix-issues` cron (or another `/investigate`) from
+   double-working the same issue. **Skip this entirely for a bare-text
+   description** (no issue number → nothing to claim). Extract the bare
+   positive integer (strip a leading `#` and any quotes) into `$N` and
+   synthesize the pipeline id through the shared sanitizer:
+
+   ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   # Only when the input is an issue reference. $N = bare positive integer
+   # (claim-issue.sh rejects non-numeric / decorated input with exit 2).
+   N="${N#\#}"          # strip a leading '#'
+   N="${N//\"/}"        # strip any quotes
+   MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+   PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "investigate.issue-$N")
+   CLAIM_HELPER="$ZSKILLS_SKILLS_ROOT/fix-issues/scripts/claim-issue.sh"
+   bash "$CLAIM_HELPER" acquire "$N" --pipeline-id "$PIPELINE_ID" --sprint-id "$PIPELINE_ID"
+   ACQ_RC=$?
+   case "$ACQ_RC" in
+     0)  : ;;  # acquired (fresh or self-re-entry) — proceed
+     10) echo "issue #$N is being worked by another pipeline; declining." >&2 ;;
+     11) echo "claim-issue.sh: filesystem error acquiring issue #$N; stopping." >&2 ;;
+     2)  echo "claim-issue.sh: usage error (empty PIPELINE_ID or non-numeric N=$N) — internal bug; stopping." >&2 ;;
+   esac
+   ```
+
+   On `ACQ_RC` 10 / 11 / 2 → **STOP this invocation** (print the message
+   above and do not proceed — this is a one-shot skill, not a sprint loop).
+   On `ACQ_RC=0` continue. The claim is released on every terminal path
+   below (success-path bash block at the Report, and the explicit per-STOP
+   release prose at each abandon point).
+
 2. **Reproduce the bug** based on its type:
 
    | Bug type | How to reproduce |
@@ -83,6 +124,8 @@ Examples:
    reproducing), "reproduction would take too long" (then you're guessing).
 
    If you skip, flag the investigation as lower confidence in the report.
+   (This is not an abandon — you proceed. The claim is held until the
+   terminal Report releases it.)
 
 ## Phase 2 — Trace
 
@@ -187,6 +230,9 @@ included in the final report.
    - Why each attempt failed
    - What you think is actually happening
    Let the user decide the next step. Do not guess a third time.
+   **Before stopping, release the issue claim** (only if you acquired one
+   in Phase 1 — i.e. the input was an issue number):
+   `bash "$ZSKILLS_SKILLS_ROOT/fix-issues/scripts/claim-issue.sh" release "$N" --require-pipeline "$PIPELINE_ID"`.
 
 ## Phase 5 — Verify
 
@@ -203,11 +249,27 @@ included in the final report.
 
 3. **Run the full test suite:**
    ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   if [ -z "$FULL_TEST_CMD" ]; then
+     echo "ERROR: testing.full_cmd not configured. Run /update-zskills." >&2
+     # Release the issue claim before bailing (only if one was acquired
+     # in Phase 1 — i.e. the input was an issue number; $N / $PIPELINE_ID
+     # are set there and survive in the persistent shell).
+     if [ -n "${N:-}" ] && [ -n "${PIPELINE_ID:-}" ]; then
+       bash "$ZSKILLS_SKILLS_ROOT/fix-issues/scripts/claim-issue.sh" release "$N" --require-pipeline "$PIPELINE_ID"
+     fi
+     exit 1
+   fi
    TEST_OUT="/tmp/zskills-tests/$(basename "$(pwd)")"
    mkdir -p "$TEST_OUT"
-   npm run test:all > "$TEST_OUT/.test-results.txt" 2>&1
+   $FULL_TEST_CMD > "$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}" 2>&1
    ```
-   Read `"$TEST_OUT/.test-results.txt"` to check results. All suites must pass.
+   Read `"$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}"` to check results. All suites must pass.
 
 4. **Check for side effects.** If the fix changed shared code (utility
    functions, base classes, model structures):
@@ -222,6 +284,27 @@ included in the final report.
 ## Report
 
 Output an inline report. No persistent report file.
+
+**Release the issue claim (success path).** When the input was an issue
+number (Phase 1 acquired a claim), release it now that the investigation
+has reached its terminal Report — the work is resolved, the claim should
+not persist. Skip when the input was a bare description (no claim was
+acquired):
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+# $N and $PIPELINE_ID were set in Phase 1 step 1 (issue-number path only)
+# and survive in the persistent shell. The release is ownership-safe
+# (--require-pipeline refuses to release a claim another pipeline owns).
+if [ -n "${N:-}" ] && [ -n "${PIPELINE_ID:-}" ]; then
+  bash "$ZSKILLS_SKILLS_ROOT/fix-issues/scripts/claim-issue.sh" release "$N" --require-pipeline "$PIPELINE_ID"
+fi
+```
 
 ```
 ## Investigation: <title>
@@ -249,6 +332,13 @@ Output an inline report. No persistent report file.
 
 If the investigation was abandoned (couldn't reproduce, couldn't find root
 cause, fix failed twice), report what was learned and what remains unknown.
+**Before stopping on any abandon path, release the issue claim** (only if
+the input was an issue number and Phase 1 acquired a claim):
+`bash "$ZSKILLS_SKILLS_ROOT/fix-issues/scripts/claim-issue.sh" release "$N" --require-pipeline "$PIPELINE_ID"`.
+This covers the couldn't-reproduce STOP (Phase 1), the couldn't-find-root
+STOP (Phase 2/3 — when you cannot state the causal chain), and the
+two-attempt-limit STOP (Phase 4). A released claim lets the next pipeline
+pick up the issue cleanly.
 
 ## Key Rules
 
@@ -272,7 +362,7 @@ cause, fix failed twice), report what was learned and what remains unknown.
 - **Use `git show`, not `git checkout`, for investigation.** Never check
   out old commits to compare — it modifies the working tree.
 - **No persistent report file.** The fix, the regression test, and the
-  inline report are the deliverables. No `reports/investigate-*.md`.
+  inline report are the deliverables. No `$ZSKILLS_AUDIT_DIR/investigate-*.md`.
 - **Ask when stuck.** If reproduction is flaky, root cause is unclear, or
   the fix has unexpected consequences — report your findings and ask the
   user. "I don't know" is a valid answer. Fabricating an explanation is not.

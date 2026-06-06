@@ -1,31 +1,27 @@
 ---
 name: briefing
-argument-hint: "[report [period]] | verify | current | worktrees | [summary] | stop | next"
+argument-hint: "[report [period]] | verify | current | worktrees | [summary] | [every SCHEDULE] | stop | next"
 description: >-
   Generate a project briefing: worktree status, open checkboxes, recent commits.
   Modes: summary (default), report, verify, current, worktrees. Period: 1h, 6h, 24h, 2d, 7d.
+metadata:
+  version: "2026.06.05+bdead4"
 ---
 
 # /briefing — Project Status Briefing
 
 Gather project state and present a structured briefing.
 
-## Runtime Check
+## Runtime
 
-Before executing any mode, determine which runtime is available for the
-briefing helper script:
+The briefing helper is `"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py"`
+(resolve `$PYTHON` by sourcing the config prelude first, as every fenced
+block below does — a bare `python3` is the broken MS Store stub on Windows,
+#1083). Python 3 is required (per CLAUDE.md "Python is required"). If no
+working Python 3 is found (`$PYTHON` empty), output a clear error and stop:
 
-1. Try `node scripts/briefing.cjs` first (preferred).
-2. If `node` is not found, try `python3 scripts/briefing.py` (fallback).
-3. If neither `node` nor `python3` is available, output a clear error and stop:
-
-   > /briefing requires Node.js or Python 3. Install one and ensure it's on PATH.
-   > - Node.js: https://nodejs.org/
-   > - Python: https://python.org/
-
-Use the detected runtime for all `node scripts/briefing.cjs` commands below.
-If using the Python fallback, substitute `python3 scripts/briefing.py` wherever
-the instructions say `node scripts/briefing.cjs`.
+> /briefing requires Python 3. Install it and ensure it's on PATH.
+> Python: https://python.org/
 
 ## Argument Parsing
 
@@ -64,7 +60,13 @@ extraction and which commits are unlanded.
 Quick terminal-only triage view. The helper outputs pre-formatted text.
 
 ```bash
-node scripts/briefing.cjs summary --since=<period>
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" summary --since=<period>
 ```
 
 Present the output **verbatim** — it is already formatted with three buckets:
@@ -76,10 +78,16 @@ Present the output **verbatim** — it is already formatted with three buckets:
 
 ### `report`
 
-Generate a detailed markdown report and write it to `reports/`.
+Generate a detailed markdown report and write it to `$ZSKILLS_AUDIT_DIR/`.
 
 ```bash
-node scripts/briefing.cjs report --since=<period>
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" report --since=<period>
 ```
 
 The helper writes the file directly and prints its path. Report includes:
@@ -108,7 +116,13 @@ fix reports, and plan reports that need human sign-off.
 #### Step 1 — Gather data
 
 ```bash
-node scripts/briefing.cjs verify
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" verify
 ```
 
 The script output includes both report sign-off data and worktree data.
@@ -122,52 +136,48 @@ to see the actual checkbox text. For each report file with unchecked items,
 READ the file and extract every `[ ]` line with its surrounding context
 (the heading it's under, any verification instructions).
 
-#### Step 3 — Build the output with links
+#### Step 3 — Build the output with file references
 
-Get the dev server port:
-```bash
-bash scripts/port.sh
-```
-
-For each report file, construct a viewer URL:
-`http://localhost:<port>/viewer/?file=<path>`
+For each report file, include the file path so the user can open it.
 
 Present the output in this format:
 
+<!-- allow-hardcoded: (^|[^A-Za-z0-9_])FIX_REPORT\.md reason: illustrative terminal-output fence (no-lang) showing what the user sees printed; all path tokens use $ZSKILLS_AUDIT_DIR resolved upstream -->
+<!-- allow-hardcoded: (^|[^A-Za-z0-9_])VERIFICATION_REPORT\.md reason: illustrative terminal-output fence (no-lang) showing what the user sees printed; all path tokens use $ZSKILLS_AUDIT_DIR resolved upstream -->
 ```
 Pending sign-offs: N items across M reports
 
-FIX_REPORT.md — 33 items
-  http://localhost:8080/viewer/?file=FIX_REPORT.md
+$ZSKILLS_AUDIT_DIR/FIX_REPORT.md — 33 items
+  $ZSKILLS_AUDIT_DIR/FIX_REPORT.md
 
   UI / UX Fixes:
-    [ ] Block Rotation — right-click, select Rotate, check ports
-    [ ] Tooltip positioning — hover near canvas edge, verify no clipping
+    [ ] Feature X verification — exercise primary flow, confirm expected output
+    [ ] Edge case Y handling — trigger boundary input, verify graceful fallback
 
   Simulation Fixes:
-    [ ] Solver tolerance — run voltage-divider, verify output within 1e-6
+    [ ] Solver tolerance — run sample case, verify output within 1e-6
 
-reports/plan-block-expansion.md — 9 items
-  http://localhost:8080/viewer/?file=reports/plan-block-expansion.md
+$ZSKILLS_REPORTS_DIR/plan-feature-expansion.md — 9 items
+  $ZSKILLS_REPORTS_DIR/plan-feature-expansion.md
 
   Phase 1:
-    [ ] IfBlock visible in Block Explorer
-    [ ] If/IfAction wiring works on canvas
+    [ ] Feature X verification
+    [ ] Component Y wiring works
 
-VERIFICATION_REPORT.md — 2 items
-  http://localhost:8080/viewer/?file=VERIFICATION_REPORT.md
+$ZSKILLS_AUDIT_DIR/VERIFICATION_REPORT.md — 2 items
+  $ZSKILLS_AUDIT_DIR/VERIFICATION_REPORT.md
 
-  [ ] Variable viewer panel sign-off
-  [ ] Toolstrip button sign-off
+  [ ] Edge case Z sign-off
+  [ ] Migration sanity check
 ```
 
 **Key formatting rules:**
 - The terminal output is a DIRECTORY, not a replica. Show the report name,
-  item count, viewer URL, and section summaries — not every checkbox line.
-  The user clicks through to the report to do the actual sign-off work.
+  item count, file path, and section summaries — not every checkbox line.
+  The user opens the file to do the actual sign-off work.
 - Group by report file, with section summaries (e.g., "UI / UX Fixes: 5
   items", "Simulation: 3 items")
-- The viewer URL is the actionable part — make it prominent
+- The file path is the actionable part — make it prominent
 
 #### Worktree verification items
 
@@ -190,7 +200,13 @@ Empty state: `ALL CLEAR — no pending sign-off items.`
 Show what's actively in flight right now.
 
 ```bash
-node scripts/briefing.cjs current
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" current
 ```
 
 Present the output **verbatim**. Sections:
@@ -207,7 +223,13 @@ Detailed worktree analysis with cleanup readiness. Read-only — shows what's
 safe to remove but does not remove anything.
 
 ```bash
-node scripts/briefing.cjs worktrees-status
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" worktrees-status
 ```
 
 Present the output **verbatim**. Sections:
@@ -219,9 +241,44 @@ Present the output **verbatim**. Sections:
 
 **Important:** Always extract logs before removing any worktree. Logs document how work was done — they are part of the project, not disposable artifacts.
 
+### `dogfooding`
+
+Per-skill SUCCESSFUL-usage measurement (Layer-2 of the skill-verification
+model — MEASURED reality, not a duplicated test). Display-first; there is
+deliberately **no hard-assert "skill X ran ≥N times" CI gate** (it would
+false-fail on quiet periods).
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" dogfooding --since=<period>
+# --no-gh   disable the gh merged-PR backfill (hermetic / offline runs)
+```
+
+It aggregates two signals, by descending fidelity:
+
+- **`.landed` markers** (strong) — the `source:` field names the producing
+  skill; `status:`/`ci:`/`pr_state:` distinguish a SUCCESSFUL land (status
+  `landed`/`full`, or `pr_state: MERGED` / `ci: pass`) from a mere attempt.
+  These are gitignored and live in `/tmp` worktrees, so this is a rolling
+  on-disk window, not a permanent ledger.
+- **`gh pr list --state merged`** (weaker, labeled) — durable backfill
+  beyond the on-disk window, but attributes by conventional-commit scope
+  (subsystem), not by skill. The output labels this signal as such; it never
+  overrides a `.landed` count.
+
+Source variants are canonicalized to one skill name (e.g. `fix-issues`,
+`fix-issues-sprint`, `fix-issues-pr-mode-*` → `fix-issues`). The report
+emits per-skill `landed_count`, `merged_pr_count`, and `last_seen`, and may
+flag `0 in <window>` per skill as advisory text for a human to read.
+
 ## Data Gathering
 
-The agent runs `node scripts/briefing.cjs <subcommand>` and captures stdout.
+The agent runs `"$PYTHON" "$ZSKILLS_SKILLS_ROOT/briefing/scripts/briefing.py" <subcommand>` and captures stdout (resolve `$PYTHON` via the config prelude first — `worktrees`/`checkboxes`/`commits` have no dedicated fenced block, so build the invocation from `"$PYTHON"`, never a bare `python3`, which is the broken MS Store stub on Windows, #1083).
 
 | Subcommand   | Output   | Description                              |
 |-------------|----------|------------------------------------------|
@@ -233,6 +290,7 @@ The agent runs `node scripts/briefing.cjs <subcommand>` and captures stdout.
 | `verify`    | Text     | Pre-formatted verification checklist     |
 | `current`   | Text     | Pre-formatted in-flight status           |
 | `worktrees-status` | Text | Cleanup readiness report             |
+| `dogfooding` | Text | Per-skill successful-usage counts (`.landed` source: + labeled gh backfill) |
 
 ## Worktree Categories
 
@@ -241,7 +299,7 @@ Each worktree is classified into exactly one category:
 - **`landed-full`** — `.landed` file with `status: full` (fix-issues cherry-pick, all commits on main) or `status: landed` (run-plan cherry-pick or merged PR)
 - **`landed-partial`** — `.landed` file with `status: partial` (some commits skipped, needs review)
 - **`landed-pr-ready`** — `.landed` file with `status: pr-ready` (PR is open; worktree is safe to remove, remote branch must NOT be deleted — it supports the open PR)
-- **`landed-pr-needs-attention`** — `.landed` file with `status: pr-ci-failing`, `status: pr-failed`, or `status: conflict` (PR-mode errors that need manual action)
+- **`landed-pr-needs-attention`** — `.landed` file with `status: pr-ci-failing`, `status: pr-failed`, `status: conflict`, `status: pr-state-unknown`, `status: failed`, `status: direct-push-failed`, or `status: direct-verify-failed` (PR-mode or failure-class markers that need manual action)
 - **`done-needs-review`** — No `.landed`, has commits, inactive > 2 hours
 - **`possibly-active`** — No `.landed`, modified within last 2 hours
 - **`empty`** — No `.landed`, zero commits ahead of main
@@ -258,8 +316,9 @@ If `$ARGUMENTS` contains `every <SCHEDULE>`:
 
 1. Strip the schedule portion from arguments to get the base mode
 2. Create a cron using CronCreate:
-   - `install_command`: `/briefing <base-mode-args>`
-   - `schedule`: parsed from `<SCHEDULE>` (e.g., "day at 9am" → `0 9 * * *`)
+   - `cron`: parsed from `<SCHEDULE>` (e.g., "day at 9am" → `3 9 * * *`; apply :03/:09 offset per avoid-:00/:30 rule)
+   - `prompt`: `Run /briefing <base-mode-args>` (the `Run /` prefix triggers the cron-fire recognition rule in CLAUDE.md `## Cron-fired prompts`, so post-`/clear` sessions execute the briefing inline by reading `SKILL.md`)
+   - `recurring`: `true`
 3. Present confirmation with session-scope warning:
 
 ```
@@ -271,25 +330,27 @@ WARNING: This schedule is tied to this session. If the session ends, the schedul
 ### `stop` — Cancel Scheduled Briefings
 
 1. List crons with CronList
-2. Filter for briefing-related crons (install_command starts with `/briefing`)
+2. Filter for briefing-related crons (prompt starts with `Run /briefing`)
 3. Delete each with CronDelete
 4. Confirm: "Cancelled N briefing schedule(s)."
 
 ### `next` — Show Next Fire Times
 
 1. List crons with CronList
-2. Filter for briefing-related crons
+2. Filter for briefing-related crons (prompt starts with `Run /briefing`)
 3. Show each with its next fire time
 4. If none: "No briefing schedules active."
 
 ### Common Schedules
 
+Apply `:03`/`:09` minute offsets (avoid `:00`/`:30` per peer pattern):
+
 | Input | Cron | Description |
 |-------|------|-------------|
-| `every hour` | `0 * * * *` | Top of every hour |
-| `every 2h` | `0 */2 * * *` | Every 2 hours |
-| `every day at 9am` | `0 9 * * *` | Daily at 9 AM |
-| `every weekday at 9am` | `0 9 * * 1-5` | Weekdays at 9 AM |
+| `every hour` | `3 * * * *` | Every hour at :03 |
+| `every 2h` | `3 */2 * * *` | Every 2 hours at :03 |
+| `every day at 9am` | `3 9 * * *` | Daily at 9:03 AM |
+| `every weekday at 9am` | `3 9 * * 1-5` | Weekdays at 9:03 AM |
 
 ## Report Template Reference
 
@@ -339,25 +400,41 @@ The `summary` subcommand appends warnings when:
 ## Z Skills Update Check
 
 If a Z Skills repo clone exists (`zskills/` in project root, or
-`/tmp/zskills`), the `summary` and `report` modes should check for
-upstream updates:
+`/tmp/zskills`), the `summary` and `report` modes should compare the
+installed version (resolved from `.claude/zskills-config.json` via the
+canonical config-resolution helper) against the source repo's latest
+release tag:
 
 ```bash
-ZSKILLS_DIR=""
-[ -d zskills/.git ] && ZSKILLS_DIR=zskills
-[ -d /tmp/zskills/.git ] && ZSKILLS_DIR=/tmp/zskills
-if [ -n "$ZSKILLS_DIR" ]; then
-  git -C "$ZSKILLS_DIR" fetch --dry-run 2>&1 | grep -qE '^\s+[a-f0-9]+\.\.[a-f0-9]+' && echo "updates available"
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+# ZSKILLS_VERSION is the installed version (from .claude/zskills-config.json).
+source_ver=""
+if [ -d "$ZSKILLS_PATH/.git" ]; then
+  source_ver=$(bash "$ZSKILLS_SKILLS_ROOT/update-zskills/scripts/resolve-repo-version.sh" "$ZSKILLS_PATH")
+fi
+if [ -n "$source_ver" ] && [ "$source_ver" != "$ZSKILLS_VERSION" ]; then
+  echo "  zskills: $ZSKILLS_VERSION → $source_ver (run /update-zskills)"
+else
+  echo "  zskills: ${ZSKILLS_VERSION:-(unknown)} (current)"
 fi
 ```
 
-If updates are available, append to the output:
-> Z Skills: updates available (`/update-zskills`)
+`$ZSKILLS_PATH` is the source-clone discovery path (briefing's existing
+search probes `zskills/` in the project root then `/tmp/zskills`). When
+no source clone is found, `source_ver` stays empty and the line falls
+through to the "current" branch. When the installed version is missing
+(no `zskills_version` field in config), the rendered text is
+`zskills: (unknown) (current)`.
 
 ## Edge Cases
 
 - **Orphaned worktrees** — directories in `.claude/worktrees/` or `worktrees/` not
   registered with `git worktree list`. Shown with `orphaned` category.
-- **Missing `reports/` directory** — created automatically when writing a report.
+- **Missing `$ZSKILLS_AUDIT_DIR` directory** — created automatically when writing a report.
 - **Recency filter** — checkbox scanning only checks files modified in last 30 days
   (or top 10 most recent briefing files) to avoid scanning stale history.

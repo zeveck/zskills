@@ -3,9 +3,11 @@ name: qe-audit
 disable-model-invocation: true
 argument-hint: "[bash [area]] [every SCHEDULE] [now] | stop | next"
 description: >-
-  QE audit: check recent commits for test coverage gaps, or bash/stress-test
-  features to find bugs. Supports scheduling with every/now/next/stop.
-  Usage: /qe-audit [bash [area]] [every SCHEDULE] [now] | stop | next.
+  QE audit: check recent commits for test coverage gaps, or
+  bash/stress-test features to find bugs. Files GitHub issues for
+  findings. Recurring via every SCHEDULE; stop/next manage it.
+metadata:
+  version: "2026.06.06+32a321"
 ---
 
 # /qe-audit [bash [area]] [every SCHEDULE] [now] | stop | next — Quality Engineering Audit
@@ -18,7 +20,7 @@ Two modes of quality assurance:
   or let the agent choose under-tested areas. Try to break things with edge
   cases, unusual inputs, and unexpected workflows.
 
-Both modes file GitHub issues and update `the QE issues tracker (e.g., `plans/QE_ISSUES.md`)`. Both are
+Both modes file GitHub issues and update `the QE issues tracker (e.g., `$ZSKILLS_ISSUES_DIR/QE_ISSUES.md`)`. Both are
 schedulable. Together they form the quality feedback loop: audit finds gaps →
 `/fix-issues` fixes them → audit validates the fixes.
 
@@ -142,8 +144,8 @@ If `$ARGUMENTS` contains `every <schedule>`:
    - `recurring`: true
    - `prompt`: the constructed command from step 3
 
-5. **Confirm** with wall-clock time. **Always show times in America/New_York
-   (ET)** — use `TZ=America/New_York date` for conversion:
+5. **Confirm** with wall-clock time. **Always show times in the configured
+   timezone** — use `TZ="${TIMEZONE:-UTC}" date` for conversion:
 
    If `now` is present:
    > QE audit scheduled every day at 9am. Running now.
@@ -157,14 +159,70 @@ If `$ARGUMENTS` contains `every <schedule>`:
 6. **If `now` is present:** proceed to the audit/bash.
    **If `now` is NOT present:** **Exit.** The cron fires later.
 
+**Cadence-stretch rule:** if 3 consecutive passes yield 0 findings on Tier 1+2 surfaces, suggest stretching cadence (2h, daily).
+
+**Recovery rule:** if any orchestrator-side post-triage closes >40% of agent-surfaced findings, the calibration drifted at the agent level — tighten the prompt for next pass (apply TIGHT-BAR more aggressively).
+
 If `every` is NOT present, skip this phase and proceed to the audit/bash
 (bare invocation always runs immediately).
+
+## Phase 0b — Shared in-flight guard (issue #877)
+
+**Cron pickup-fires can land while a previous audit is still running**
+(CronCreate's "fires only while idle" is turn-level idle, not task-level).
+Two concurrent `/qe-audit` audits BOTH `gh issue create` and write the
+QE tracker — surfacing duplicate GitHub issues + tracker rows that then
+feed `/fix-issues` Ready as duplicate fix work. The shared
+`check-inflight-batch.sh` helper detects "my session already has an
+in-flight qe-audit run" via session-scoped sentinels and exits clean
+when so. This check fires AFTER subcommand routing (`stop` / `next`
+exited above; `every <schedule>` without `now` exited at end of Phase 0).
+
+The audit had no prior sentinel — this phase ADDS minimal session-scoped
+in-flight bookkeeping (write here, clear at the end of the audit/bash
+run) so the shared helper has something to detect. Two robustness traps
+(session-scoping + staleness escape default 2h via
+`ZSKILLS_INFLIGHT_MAX_AGE_SECONDS`) live in the helper.
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+INFLIGHT_HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/check-inflight-batch.sh"
+if [ -x "$INFLIGHT_HELPER" ]; then
+  if bash "$INFLIGHT_HELPER" check qe-audit > /tmp/.qe-audit-inflight.$$ 2>/dev/null; then
+    INFLIGHT_LINE=$(cat /tmp/.qe-audit-inflight.$$)
+    rm -f /tmp/.qe-audit-inflight.$$
+    INFLIGHT_PIPELINE=$(printf '%s' "$INFLIGHT_LINE" | awk -F'\t' '{print $2}')
+    echo "qe-audit run ${INFLIGHT_PIPELINE:-(unknown)} in flight; skipping redundant cron pickup" >&2
+    exit 0
+  fi
+  rm -f /tmp/.qe-audit-inflight.$$
+fi
+
+# Construct a per-audit unique pipeline_id and write the in-flight
+# sentinel. Cleared at the end of the audit/bash run (see "Phase 9 —
+# Audit-complete cleanup" below).
+AUDIT_ID="audit-$(date -u +%Y%m%d-%H%M%S)-$$"
+PIPELINE_ID="qe-audit.${AUDIT_ID}"
+SANITIZER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh"
+if [ -x "$SANITIZER" ]; then
+  PIPELINE_ID=$(bash "$SANITIZER" "$PIPELINE_ID")
+fi
+if [ -x "$INFLIGHT_HELPER" ]; then
+  bash "$INFLIGHT_HELPER" write qe-audit --pipeline-id "$PIPELINE_ID" || \
+    echo "qe-audit: WARN — could not write in-flight sentinel (continuing)" >&2
+fi
+```
 
 ## Mode: Commit Audit (default)
 
 Run when `bash` is NOT present in arguments.
 
-1. **Find the last audit checkpoint** — read the bottom of `the QE issues tracker (e.g., `plans/QE_ISSUES.md`)`
+1. **Find the last audit checkpoint** — read the bottom of `the QE issues tracker (e.g., `$ZSKILLS_ISSUES_DIR/QE_ISSUES.md`)`
    for the last audited commit range and date (format: `*Last audited:
    YYYY-MM-DD — commits <hash> through <hash>*`). If the file doesn't exist
    or has no checkpoint, fall back to `git log --oneline -20`.
@@ -185,16 +243,152 @@ Run when `bash` is NOT present in arguments.
      coverage gaps? Are there bugs?
    - Rate severity: Critical / High / Medium / Low / Very Low
 
-5. **Create GitHub issues** — For actionable findings (Medium+ severity, or
-   Low with clear fix), create issues via `gh issue create`. Include: summary,
-   root cause, suggested fix/test, severity, and which commit introduced it.
+### TIGHT-BAR triage and filter rules
 
-6. **Update tracker** — Edit `the QE issues tracker (e.g., `plans/QE_ISSUES.md`)`:
+**Each agent self-triages with 3 questions BEFORE surfacing a finding:**
+
+1. Verified falsifying trace? (concrete input → traced wrong output)
+2. Real user/agent plausibly hits this within ~1 month? (NOT "technically possible," NOT "constructible adversarially")
+3. Fix-cost + fix-risk genuinely worth the impact?
+
+If a candidate fails any of the 3, the agent stands down. Yield 0-1 issues is a CONVERGENCE SIGNAL, not failure.
+
+**Filter — do NOT file:**
+- Documentation/code mismatches with no observable user impact
+- Defense-in-depth gaps with no observed exploit
+- "Could trigger via contrived input"
+- "Test could be stronger" without a current masked defect
+- Latent bugs requiring infrastructure failure or rare race conditions
+- Defense-on-defense (closure-incomplete on test-matrix gap unless runtime exposed)
+- "Closure-incomplete WHEN runtime exposed" does NOT qualify for findings against an inherently-incomplete matcher (bash tokenizer, PATH shim, any string-gate over a Turing-complete grammar) — for those surfaces only common-path breakage or observed incidence qualifies (runtime exposure is permanently true and cannot be the trigger)
+
+**Filter — DO file:**
+- Real-impact bug observable in current sessions / sprint reports / memory anchors
+- Trivial-fix + low-risk consistency gaps (mirror-existing-pattern fixes are ALWAYS net-positive)
+- Skill prose contradicts security hooks / discipline rules
+- Closure-incomplete on a recent fix WHEN the runtime is still exposed
+
+**Family-pattern consolidation:** when 3+ findings across passes share the same defect class, file a single consolidating meta-issue (scope + structural fix) instead of additional individual issues. Update the meta-issue's BODY (via `gh issue edit --body-file`) when new siblings are surfaced — comments are a discoverability backstop, not the contract.
+
+5. **Verify each finding against ground truth before durable-state action.**
+   For every "FILE ISSUE" or "MOVE TO RESOLVED" finding from a dispatched
+   agent, perform the cited check yourself before calling `gh issue create`
+   or mutating the QE issues tracker:
+
+   - If the finding cites a file:line, `Read` or `grep -n` that file:line and
+     confirm the cited text matches verbatim.
+   - If the finding cites "X is absent" / "Y is not tested" / "Z was removed,"
+     verify with a recursive grep — never trust an agent's negative claim
+     without your own check.
+   - If the finding cites a test pattern (sentinel-only, schema-only), read
+     the test file and confirm.
+   - If the finding cites "issue #N was fixed by commit X," `git show X` and
+     confirm the diff addresses the issue's defect — not just that the commit
+     message claims to close it.
+
+   Record the verification command and its result in the issue body or
+   tracker entry (e.g., `Verified: \`grep -n 'pattern' file\` → line 441`). A
+   finding that cannot be verified against ground truth is logged in the
+   tracker under an "Unverified findings" subsection with the reason, not
+   filed as an issue or moved between sections.
+
+   Past failure (2026-05-17 audit): 6 issues filed in ~3 minutes by accepting
+   agent reports wholesale; #338 had a factual error ("file deleted" when it
+   was trimmed) that a 10-second `ls` would have caught. Memory anchors are
+   agent-local — this discipline lives in the skill prose so it propagates.
+
+6. **Create GitHub issues** — For actionable findings (Medium+ severity, or
+   Low with clear fix) **that passed Step 5 verification**, create issues via
+   `gh issue create`. Include: summary, root cause, suggested fix/test,
+   severity, which commit introduced it, and the verification command/result
+   from Step 5. Before filing each finding, RE-APPLY TIGHT-BAR Q2 ("real
+   user/agent plausibly hits this within ~1 month?") to the finding yourself
+   — delegating the bar to the finding agents does NOT re-assert it at your own
+   filing step, and a finding that fails Q2 here is dropped, not filed.
+
+   **Issue body format — every filed issue MUST include near the top:**
+
+   ```markdown
+   ## Files to change
+
+   - `path/to/file/A` — <one-line scope>
+   - `path/to/file/B` — <one-line scope>
+   ```
+
+   Even when the title names a single file, the body's "Files to change" list
+   is the authoritative scope. Implementers grep this section to verify all
+   files-in-scope were touched before declaring the fix complete.
+
+   If the fix is truly single-file, the section still appears with one bullet —
+   the explicit form prevents the "title says one file but body adds context
+   for two more" miss pattern (#629, #649).
+
+   **Ban caveats: no "audit-not-done" hedges in filed bodies.** If a finding
+   identifies a wider concern beyond the immediate defect — a pattern that
+   "might exist elsewhere," a structural framing like "Larger-than-issue,"
+   a suggestion that "a repo-wide sweep would help" — the agent MUST verify
+   before filing, not publish the deferred research as a caveat:
+
+   - **Run the audit yourself.** Audits identified by a finding are usually
+     cheap — one `grep`, one `diff`, one `git show`. Do them. If the finding
+     body says "run `grep -rn 'pattern' tests/` to enumerate similar cases,"
+     run that grep before filing. The caveat-as-published is banned; the
+     concrete result is required.
+   - **Record concrete results in the body.** "Verified: `grep -n 'pattern'
+     file` → matches at lines X, Y, Z" or "Verified: 3 other instances at
+     files A, B, C" or "Verified: no other instances (`grep -rn ... tests/`
+     returned zero matches outside the cited file)."
+   - **If verification confirms a wider concern AND the wider fix is
+     genuinely high-value** (touches multiple files in production code,
+     blocks releases, structural risk with concrete instances), file a
+     SEPARATE issue with the validating evidence inline. The separate
+     issue carries the concrete instances; it is NOT a speculative "this
+     might be a bigger problem."
+   - **If verification disconfirms** (no other instances, framing was
+     theoretical), drop the concern entirely. Do not include it in the
+     immediate-fix issue's body. Do not file a separate speculative issue.
+
+   **Bar for filing a structural / cross-cutting issue:** verified concrete
+   instances + judgment that the wider fix is genuinely high-value.
+   Speculation alone ("this might exist elsewhere") never earns a filed
+   issue. Cross-cutting concerns folded into a single-defect issue body
+   are banned; they belong in a separate issue with evidence, or nowhere.
+
+   **Worked examples (right vs wrong shape):**
+
+   - **Wrong (past failure #380):** "Audit-not-done: only these two tests
+     have been audited as committed-state-dependent. A repo-wide sweep
+     would help — run something like `grep -rn 'git ls-tree HEAD' tests/`
+     to enumerate similar tests before deciding the fix's scope." The
+     audit is literally the cited grep. The caveat publishes deferred
+     research; `/fix-issues` triage over-tiered the issue to `/draft-plan`
+     and stalled the queue.
+   - **Right (the same finding, audited):** "Verified scope: ran
+     `grep -rn 'git ls-tree HEAD\|git log.*--pretty=format:%H' tests/`,
+     found 2 committed-state-dependent tests — both cited above. No
+     other instances. Fix is sized to the 2 known tests."
+   - **Wrong (past failure #390):** "Larger-than-issue: mirror discipline
+     is a structural risk." No audit of whether other `hooks/` ↔
+     `.claude/hooks/` pairs are drifted; the framing is speculation.
+   - **Right (the same finding, audited):** "Verified: `diff -rq hooks/
+     .claude/hooks/` shows 0 drifted pairs other than the one cited. No
+     wider structural risk. Fix is the single pair." OR — if drift is
+     actually found — "Verified: `diff -rq` shows 3 additional drifted
+     pairs (hook-A.sh, hook-B.sh, hook-C.sh). Filed separate issue #NNN
+     for the structural fix with full pair list inline."
+
+7. **Update tracker** — Edit `the QE issues tracker (e.g., `$ZSKILLS_ISSUES_DIR/QE_ISSUES.md`)`.
+   The Step 5 verification gate applies before any tracker mutation — do not
+   move issues to "Resolved" on agent-only claims; re-verify with `git show`
+   or grep first.
    - Add new issues to "Open Issues" section
-   - Move any resolved issues to "Resolved Issues"
+   - Move any resolved issues to "Resolved Issues" (only after Step 5
+     verification of the fixing commit)
+   - Log any unverifiable findings under an "Unverified findings" subsection
+     with the reason
    - Update the audit date and commit range at the bottom
 
-7. **Report** — Summarize findings: issues filed, notable positives, and
+8. **Report** — Summarize findings: issues filed, notable positives, and
    overall assessment. If a cron is active, include the next run time:
    > Audit complete. Filed N issues. Next audit in ~23h 55m (~9:03 AM ET
    > tomorrow, cron XXXX).
@@ -241,7 +435,19 @@ Run when `bash` IS present in arguments.
    - Deploy: generate Rust → `cargo build` → run binary
    - Compare Rust output against JS simulation (same model, same params)
    - Test with multiple example models, not just one
-   - For bulk sweeps, dispatch parallel agents (~10 models per agent)
+   - For bulk sweeps, dispatch parallel agents (~10 models per agent).
+     **Parallel-sweep findings must be re-verified against actual
+     `cargo`/Rust output before filing** — re-run the build/binary yourself
+     and confirm the cited failure mode. See Commit Audit Step 5 for the
+     full verification discipline (file:line grep, negative-claim recheck,
+     `git show` for "fixed by" claims). Findings that don't reproduce are
+     logged as "Unverified findings," not filed as issues.
+     **Ban caveats: the Commit Audit Step 6 "no audit-not-done hedges"
+     rule applies here too.** A parallel-sweep finding that says "this
+     might generalize across other models" must be verified (run the
+     sweep) before being filed as a wider concern. Cross-cutting framings
+     without concrete instances stay out of filed bodies; file a separate
+     issue only with verified evidence.
 
    **c. Adversarial unit tests** (for all areas):
    - Edge cases (empty inputs, zero values, NaN, Infinity, negative numbers)
@@ -258,7 +464,17 @@ Run when `bash` IS present in arguments.
 
 4. **Run automated tests:**
    ```bash
-   npm run test:all
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   if [ -z "$FULL_TEST_CMD" ]; then
+     echo "ERROR: testing.full_cmd not configured. Run /update-zskills." >&2
+     exit 1
+   fi
+   $FULL_TEST_CMD
    ```
    - Tests that PASS: the feature handles the edge case correctly. Good.
    - Tests that FAIL: found a bug. File a GitHub issue.
@@ -267,9 +483,23 @@ Run when `bash` IS present in arguments.
 5. **File GitHub issues** for each failure (from any testing method):
    - Include: what was tested, expected vs actual behavior, test code,
      severity rating, suggested fix
+   - **Include a `## Files to change` section** near the top of the body
+     (same format as Commit Audit Step 6). Even single-file fixes get a
+     one-bullet list — the explicit form prevents scope-miss.
    - Tag with appropriate labels
+   - **Ban caveats: no "audit-not-done" hedges.** See Commit Audit Step 6
+     for the full rule. If a bash finding identifies a wider concern
+     ("this edge case might affect other features," "Larger-than-issue:
+     structural"), verify it inline before filing — run the additional
+     test, sweep the additional area, cite concrete results. Drop
+     unvalidated cross-cutting framings; file a separate issue only with
+     verified evidence.
 
-6. **Update `the QE issues tracker (e.g., `plans/QE_ISSUES.md`)`** with new findings.
+6. **Update `the QE issues tracker (e.g., `$ZSKILLS_ISSUES_DIR/QE_ISSUES.md`)`** with new findings.
+   The verification gate from Commit Audit Step 5 applies here too — do not
+   move issues to "Resolved" on agent-only claims (re-verify the fixing
+   commit with `git show`), and log any unverifiable findings under an
+   "Unverified findings" subsection rather than filing them.
 
 7. **Clean up test files:**
    - Keep passing adversarial tests (they're valuable regression tests)
@@ -280,8 +510,10 @@ Run when `bash` IS present in arguments.
    - **ONLY use `todo` for bugs you just DISCOVERED during this bash
      session.** NEVER use `todo` to skip a test that was passing before
      and now fails due to your changes — that's weakening, not discovery.
-   - Run `npm run test:all` before committing — all suites must pass
-     (todo-skipped tests are acceptable)
+   - Run `$FULL_TEST_CMD` (canonical form — maintainers: see
+     `references/canonical-config-prelude.md` §1 in the zskills source) before
+     committing —
+     all suites must pass (todo-skipped tests are acceptable)
    - Commit all tests (passing + skipped) with descriptive message
 
 8. **Report** — Summarize:
@@ -295,6 +527,29 @@ Run when `bash` IS present in arguments.
    - Example models deployed and verified (if applicable)
    - Screenshots taken (if manual testing)
    - If a cron is active, include the next run time
+
+## Phase 9 — Audit-complete cleanup (issue #877)
+
+After the audit (commit-audit) or bash run finishes — whether issues
+were filed or the report was empty — clear the shared in-flight
+sentinel so the next cron fire is free to pick up fresh work:
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+INFLIGHT_HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/check-inflight-batch.sh"
+if [ -x "$INFLIGHT_HELPER" ] && [ -n "${PIPELINE_ID:-}" ]; then
+  bash "$INFLIGHT_HELPER" clear qe-audit --pipeline-id "$PIPELINE_ID" || true
+fi
+```
+
+If the audit aborts via the Failure Protocol or an early exit, the
+staleness escape (default 2h) ensures the sentinel does not deadlock
+the next pickup — it is removed in-line on a subsequent `check` call.
 
 ## Key Rules
 

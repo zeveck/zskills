@@ -1,15 +1,17 @@
 ---
 name: verify-changes
 disable-model-invocation: false
-argument-hint: "[scope: worktree | branch | last [N]]"
+argument-hint: "[<scope> | last [N]]"
 description: >-
-  Verify all recent changes: review diffs, check that appropriate unit/e2e tests
-  exist and correctly test the changes, run all tests, manually verify UI changes
-  with playwright-cli, fix any problems found, re-verify until clean, then report
-  results with recommendations.
+  Verify all recent changes: review diffs, check that unit/e2e tests cover
+  the changes, run all tests, manually verify UI changes with
+  playwright-cli, fix problems, re-verify until clean, then report with
+  recommendations.
+metadata:
+  version: "2026.06.03+05fb9c"
 ---
 
-# /verify-changes [scope] — Verify, Test & Fix Changes
+# /verify-changes [<scope> | last [N]] — Verify, Test & Fix Changes
 
 Thoroughly verify all recent changes in the working tree (or a specified scope).
 Reviews diffs, checks test coverage, runs tests, manually verifies UI changes,
@@ -28,15 +30,32 @@ of the implementation and will catch things you'd miss because you
 
 ### Dispatch protocol
 
+**Dispatch shape (top-level invocation).** When `/verify-changes` is invoked at the top level AND the orchestrator has the `Agent` tool, dispatched sub-agents use `subagent_type: "verifier"`; pipe each agent's response through `bash "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-response-validate.sh"`; on exit 1 STOP the sub-flow. When invoked from within a `verifier` subagent (the typical case after this plan lands), the `Agent` tool is unavailable categorically — fall through to the inline path (`:43-61`). Document the freshness mode in the verification report ("multi-agent" / "single-context fresh-subagent" / "inline self-review").
+
 **Check your tool list first.** Whether you can dispatch fresh sub-agents
 for verification depends on whether you have the `Agent` (or `Task`) tool:
 
 - **If `Agent` is in your tool list** (you are running at the top level —
   the user invoked you directly, or a parent skill cron-fired you in
-  chunked mode), dispatch fresh sub-agents per the protocol below. Each
-  sub-agent is a sibling of any other sub-agent dispatched by you, and
-  they have independent contexts. This is the multi-agent verification
-  mode and gives the strongest fresh-eyes guarantees.
+  chunked mode), dispatch fresh sub-agents per the protocol below using
+  `subagent_type: "verifier"` at every dispatch site. Each sub-agent is a
+  sibling of any other sub-agent dispatched by you, and they have
+  independent contexts. This is the multi-agent verification mode and
+  gives the strongest fresh-eyes guarantees.
+
+  **Layer 3 — verifier response validation.** After each verifier
+  sub-agent dispatch returns:
+
+  ```bash
+  printf '%s' "$VERIFIER_RESPONSE" | bash "$CLAUDE_PROJECT_DIR/.claude/hooks/verify-response-validate.sh"
+  VALIDATE_EXIT=$?
+  ```
+
+  On `VALIDATE_EXIT=1` — STOP this sub-flow. Do NOT roll up the
+  sub-agent's output into the verification report as a PASS. Surface the
+  failure to the dispatcher (or to the user if you ARE the top-level
+  orchestrator). Do not auto-retry — re-dispatching with the same agent
+  type hits the same wall.
 
 - **If `Agent` is NOT in your tool list** (you are running as a dispatched
   subagent yourself — Claude Code subagents do not have the Agent/Task
@@ -58,11 +77,12 @@ for verification depends on whether you have the `Agent` (or `Task`) tool:
     (you were Skill-loaded into the implementer's context — limited
     assurance, flag for the user).
 
-At minimum, dispatch an agent for Phase 1-2 (read diffs, audit coverage)
-and run tests yourself (Phase 3) when dispatch is available. Run
-everything inline when it isn't. For complex changes, dispatch separate
-agents for different verification concerns (diff review, test coverage,
-manual testing).
+At minimum, dispatch an agent (with `subagent_type: "verifier"`) for
+Phase 1-2 (read diffs, audit coverage) and run tests yourself (Phase 3)
+when dispatch is available. Run everything inline when it isn't. For
+complex changes, dispatch separate agents for different verification
+concerns (diff review, test coverage, manual testing) — each with
+`subagent_type: "verifier"` and each piped through Layer 3.
 
 Do not produce a verification report based on what you remember doing.
 Context compaction means your memory of what you changed may be incomplete
@@ -72,6 +92,69 @@ state of the code, not a rubber stamp of what you think you did.
 Past failure: a verification was done entirely from memory without reading
 a single diff or dispatching any agents — it just confirmed "looks good"
 based on session recall.
+
+## Test-command resolution (BEFORE Phase 3)
+
+Resolve `$FULL_TEST_CMD` explicitly — do NOT search the repo for test
+scripts, and do NOT default to `npm run test:all`, `scripts/test-all.sh`,
+or any template file. Three-case decision tree:
+
+```bash
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir 2>/dev/null)/.." 2>/dev/null && pwd)
+CONFIG_FILE="$MAIN_ROOT/.claude/zskills-config.json"
+
+FULL_TEST_CMD=""
+if [ -f "$CONFIG_FILE" ] \
+   && [[ "$(cat "$CONFIG_FILE")" =~ \"full_cmd\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
+  FULL_TEST_CMD="${BASH_REMATCH[1]}"
+fi
+
+if [ -n "$FULL_TEST_CMD" ]; then
+  # Case 1 — config sets a test command. Use it verbatim.
+  TEST_MODE="config"
+else
+  # Config is empty or missing. Check whether the project has test infra
+  # at all (same detection list as run-plan's preflight hook-placeholder gate):
+  # package.json with a "test" script, vitest.config.*, jest.config.*,
+  # pytest.ini, .mocharc.*, Makefile, tests/*.sh, tests/*.py, tests/*.js.
+  TEST_INFRA_DETECTED=0
+  [ -f "$MAIN_ROOT/package.json" ] && grep -q '"test"[[:space:]]*:' "$MAIN_ROOT/package.json" && TEST_INFRA_DETECTED=1
+  ls "$MAIN_ROOT"/vitest.config.* "$MAIN_ROOT"/jest.config.* "$MAIN_ROOT"/pytest.ini \
+     "$MAIN_ROOT"/.mocharc.* "$MAIN_ROOT"/Makefile 2>/dev/null | grep -q . && TEST_INFRA_DETECTED=1
+  ls "$MAIN_ROOT/tests"/*.sh "$MAIN_ROOT/tests"/*.py "$MAIN_ROOT/tests"/*.js 2>/dev/null | grep -q . && TEST_INFRA_DETECTED=1
+
+  if [ "$TEST_INFRA_DETECTED" -eq 1 ]; then
+    # Case 2 — tests exist but no command configured. Misconfigured
+    # project. Refuse to claim verification; direct caller to fix config.
+    echo "ERROR: /verify-changes: test infra detected (tests/ files, package.json" >&2
+    echo "  test script, vitest/jest/pytest config, or Makefile present) but" >&2
+    echo "  testing.full_cmd is empty in .claude/zskills-config.json. Tests must" >&2
+    echo "  not be silently skipped. Run /update-zskills (or edit the config" >&2
+    echo "  directly) to set testing.full_cmd, then re-run /verify-changes." >&2
+    exit 1
+  else
+    # Case 3 — no test infra and no configured command. Legitimate state
+    # for a docs-only, greenfield, or all-manual-testing project. Skip
+    # the test gate and RECORD THE SKIP EXPLICITLY in the verification
+    # report so a reviewer can see that tests were not run by design.
+    TEST_MODE="skipped"
+    echo "/verify-changes: no test infra detected and no testing.full_cmd" >&2
+    echo "  configured — skipping Phase 3 tests. This MUST be recorded in" >&2
+    echo "  the verification report under 'Tests: skipped — no test infra'." >&2
+  fi
+fi
+```
+
+**Summary of the three cases** (report format uses exactly these strings):
+
+- `TEST_MODE=config` — use `$FULL_TEST_CMD` verbatim in Phase 3 (resolved by the three-case decision tree above; helper source: `zskills-resolve-config.sh`)
+- `TEST_MODE=skipped` — do NOT run tests; explicitly note `"Tests: skipped — no test infra"` in the final report and tracking marker
+- Error exit — misconfiguration; no verification attempted, caller must fix
+
+The silent-fallback path (guess a command, search the repo, use a template
+file) is **removed**. Silence is acceptable ONLY when `TEST_MODE=skipped`
+with an explicit report entry — never as a stand-in for "couldn't figure
+out what to run."
 
 ## Arguments
 
@@ -140,6 +223,12 @@ PIPELINE_ID assignment below):
    parent pipeline. verify-changes becomes its own pipeline owner.
 
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 MARKER_STEM="verify-changes"
 [ "$SCOPE" = "branch" ] && MARKER_STEM="verify-changes.final"
@@ -151,9 +240,11 @@ if [ -z "$PIPELINE_ID" ] && [ -f ".zskills-tracked" ]; then
   PIPELINE_ID=$(tr -d '[:space:]' < ".zskills-tracked")
 fi
 : "${PIPELINE_ID:=$MARKER_STEM.$TRACKING_ID}"
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
 printf 'skill: verify-changes\nid: %s\nscope: %s\nstatus: started\ndate: %s\n' \
-  "$TRACKING_ID" "$SCOPE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$SCOPE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.$MARKER_STEM.$TRACKING_ID"
 ```
 If no tracking ID was passed (standalone invocation), skip tracking.
@@ -168,7 +259,7 @@ When `$SCOPE = "branch"` this writes to
 1. **Determine the diff scope** based on the argument:
    - Default: `git diff` + `git diff --cached` + `git status -s`
    - `worktree`: `git diff $(git merge-base HEAD main)..HEAD` + `git diff` + `git diff --cached`
-   - `branch`: `git log main..HEAD --oneline` + `git diff main...HEAD`
+   - `branch`: `git log $(git merge-base origin/main HEAD)..HEAD --oneline` + `git diff $(git merge-base origin/main HEAD)..HEAD`
    - `last`: `git diff HEAD~1..HEAD`
    - `last N`: `git diff HEAD~N..HEAD`
 
@@ -230,24 +321,51 @@ For each changed file, verify appropriate tests exist:
 
 ## Phase 3 — Run Tests
 
-1. **Run the full test suite with output captured to a file:**
+If `TEST_MODE=skipped` (from "Test-command resolution" above), skip this
+entire phase and write one bullet in the Phase 6 report under Tests:
+`Tests: skipped — no test infra detected; no testing.full_cmd configured.`
+Then proceed to Phase 4. Do not search for an alternate test command.
+
+Otherwise (`TEST_MODE=config`, `$FULL_TEST_CMD` set):
+
+**Bash-tool timeout for the full suite (CRITICAL).** When invoking the
+test command via the `Bash` tool, pass `timeout: 600000` (10 min). The
+default 120000ms is shorter than the suite's actual runtime (~3-4 min
+in zskills). If the Bash call times out, do NOT recover by retrying
+with `run_in_background: true` + `Monitor` / `BashOutput` polling —
+wake events for background processes do not reliably deliver to
+subagents, so the wait never returns and the dispatch hangs at "Tests
+are running. Let me wait for the monitor." Past failure: 6+ subagent
+crashes with exactly that phrase across 2026-04-29 and 2026-04-30
+sessions. Always foreground-Bash with explicit long timeout; capture
+to file as below; read the file when the call returns.
+
+1. **Run the full test suite with output captured to a file** (canonical form —
+   maintainers: see `references/canonical-config-prelude.md` §1 in the zskills
+   source):
    ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
    TEST_OUT="/tmp/zskills-tests/$(basename "$(pwd)")"
    mkdir -p "$TEST_OUT"
-   npm run test:all > "$TEST_OUT/.test-results.txt" 2>&1
+   $FULL_TEST_CMD > "$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}" 2>&1
    ```
    **Never pipe** through `| tail`, `| head`, `| grep` — it loses output
-   and forces re-runs. Capture once, then read `"$TEST_OUT/.test-results.txt"` to find
+   and forces re-runs. Capture once, then read `"$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}"` to find
    failures. This runs unit tests (~4,000), then auto-detects whether the
    dev server and cargo are available for E2E and codegen tests.
 
-2. **If tests fail, diagnose with targeted runs.** Read `"$TEST_OUT/.test-results.txt"`
-   to identify the failing test file, then run ONLY that file:
-   ```bash
-   node --test tests/the-failing-file.test.js
-   ```
-   Do NOT re-run `npm run test:all` to diagnose — that wastes 5 minutes
-   when the single file takes 30 seconds. Use `test:all` only as the final
+2. **If tests fail, diagnose with targeted runs.** Read `"$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}"`
+   to identify the failing test file, then run ONLY that file (the exact
+   single-file invocation depends on the project's test framework — infer
+   from the failing file's extension: `node --test tests/x.test.js`,
+   `pytest tests/x_test.py`, `bash tests/x.sh`, etc.).
+   Do NOT re-run `$FULL_TEST_CMD` to diagnose — that wastes minutes when
+   the single file takes seconds. Use the full command only as the final
    gate after fixes.
 
 3. **Pre-existing failure protocol.** If a test fails in code you didn't
@@ -261,7 +379,7 @@ For each changed file, verify appropriate tests exist:
 
    b. **Research and file a GitHub issue** (`gh issue create`) with:
       - Title: `Test failure: <test name>`
-      - Verbatim error output from `"$TEST_OUT/.test-results.txt"`
+      - Verbatim error output from `"$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}"`
       - The exact `assert.*` line from the test source (read the test code)
       - Reproduction command: `node --test tests/<file>.test.js`
       - `git log` evidence that the failure predates current changes
@@ -274,9 +392,15 @@ For each changed file, verify appropriate tests exist:
    d. **Re-run the failing test file** to confirm the skip works, then
       run the final gate:
       ```bash
+      if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+        export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+        . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+      else
+        . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+      fi
       TEST_OUT="/tmp/zskills-tests/$(basename "$(pwd)")"
       mkdir -p "$TEST_OUT"
-      npm run test:all > "$TEST_OUT/.test-results.txt" 2>&1
+      $FULL_TEST_CMD > "$TEST_OUT/${TEST_OUTPUT_FILE:-.test-results.txt}" 2>&1
       ```
 
    e. **Guardrails:**
@@ -295,6 +419,12 @@ For each changed file, verify appropriate tests exist:
 After recording test results (pass or fail), create the tests-run step
 marker if a tracking ID is present:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 MARKER_STEM="verify-changes"
 [ "$SCOPE" = "branch" ] && MARKER_STEM="verify-changes.final"
@@ -304,7 +434,9 @@ if [ -z "$PIPELINE_ID" ] && [ -f ".zskills-tracked" ]; then
   PIPELINE_ID=$(tr -d '[:space:]' < ".zskills-tracked")
 fi
 : "${PIPELINE_ID:=$MARKER_STEM.$TRACKING_ID}"
-printf 'result: %s\ncompleted: %s\n' "$TEST_RESULT" "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'result: %s\ncompleted: %s\n' "$TEST_RESULT" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.verify-changes.$TRACKING_ID.tests-run"
 ```
 
@@ -331,7 +463,17 @@ Use the `/manual-testing` skill for recipes, selectors, and setup instructions.
 **"No dev server" is not an excuse to skip.** If UI files changed and no
 dev server is running, START ONE:
 ```bash
-npm start &
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+if [ -z "$DEV_SERVER_CMD" ]; then
+  echo "ERROR: dev_server.cmd not configured. Run /update-zskills." >&2
+  exit 1
+fi
+$DEV_SERVER_CMD &
 ```
 Wait a few seconds, then proceed. The dev server is a static file server —
 it takes 2 seconds to start. Reporting "N/A (no dev server)" when you could
@@ -365,7 +507,7 @@ have started one is skipping, not verifying.
    - What to look at (specific UI element, interaction, visual behavior)
    - How to reproduce (steps: open app, navigate to X, click Y, observe Z)
    - What "correct" looks like (expected appearance, behavior, output)
-   - URL: `http://localhost:$(bash scripts/port.sh)/`
+   - URL: `http://localhost:$(bash "$ZSKILLS_SKILLS_ROOT/update-zskills/scripts/port.sh")/`
 
    The user may be verifying hours later in a different context. "NEEDED"
    without instructions is useless — the user won't know what to check.
@@ -375,6 +517,12 @@ have started one is skipping, not verifying.
 After completing agent verification (Phase 4), if UI changes were verified
 and a tracking ID is present, create the manual-verified step marker:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 MARKER_STEM="verify-changes"
 [ "$SCOPE" = "branch" ] && MARKER_STEM="verify-changes.final"
@@ -384,7 +532,9 @@ if [ -z "$PIPELINE_ID" ] && [ -f ".zskills-tracked" ]; then
   PIPELINE_ID=$(tr -d '[:space:]' < ".zskills-tracked")
 fi
 : "${PIPELINE_ID:=$MARKER_STEM.$TRACKING_ID}"
-printf 'ui_changes: true\ncompleted: %s\n' "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'ui_changes: true\ncompleted: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.verify-changes.$TRACKING_ID.manual-verified"
 ```
 Only create this marker if UI files were actually verified in Phase 4. Skip
@@ -421,7 +571,9 @@ If any issues were found in Phases 2-4:
 
 After fixing any issues in Phase 5:
 
-1. **Run `npm run test:all` again** — all suites must pass, including new tests
+1. **Run `$FULL_TEST_CMD` again** (canonical form — maintainers: see
+   `references/canonical-config-prelude.md` §1 in the zskills source) — all
+   suites must pass, including new tests
 2. **Re-check manual verifications** if fixes touched UI code
 3. **If new problems are found**, go back to Phase 5
 
@@ -433,7 +585,7 @@ CLAUDE.md: "NEVER thrash on a failing fix.")
 ## Phase 7 — Report
 
 **Always output the report inline.** Additionally, write the report FILE
-to `reports/verify-{scope-slug}.md` and regenerate the index — but ONLY
+to `$ZSKILLS_REPORTS_DIR/verify-{scope-slug}.md` and regenerate the index — but ONLY
 if there are `User Verify: NEEDED` items that require human sign-off. If
 all items are clean (no `[ ]` checkboxes), say so inline and skip the file:
 
@@ -443,23 +595,30 @@ The report file exists for the user to review LATER. If there's nothing
 to review later, the inline output is sufficient.
 
 **Worktree write path:** Reports are ALWAYS written to the **main repo's**
-`reports/` directory, not the worktree's. When running inside a worktree,
-resolve the main repo root first:
+audit directory, not the worktree's. When running inside a worktree,
+resolve via the helper with `ZSKILLS_PATHS_ROOT` pointing at the main repo:
 ```bash
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+ZSKILLS_PATHS_ROOT="$MAIN_ROOT" \
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    source "$MAIN_ROOT/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
 ```
-Then write to `$MAIN_ROOT/reports/` and `$MAIN_ROOT/VERIFICATION_REPORT.md`.
+Then write to `$ZSKILLS_REPORTS_DIR/verify-{scope-slug}.md` and `$ZSKILLS_AUDIT_DIR/VERIFICATION_REPORT.md`.
 This prevents reports from being lost when the worktree is cleaned up.
 
 ### Scope slug derivation
 
 | Scope argument | Report file |
 |----------------|-------------|
-| (default/omit) | `reports/verify-working-tree.md` |
-| `worktree` | `reports/verify-worktree-{name}.md` (name = `basename` of worktree path) |
-| `branch` | `reports/verify-branch-{branch-name}.md` |
-| `last N` | `reports/verify-last-{N}.md` |
-| `last` | `reports/verify-last-1.md` |
+| (default/omit) | `$ZSKILLS_REPORTS_DIR/verify-working-tree.md` |
+| `worktree` | `$ZSKILLS_REPORTS_DIR/verify-worktree-{name}.md` (name = `basename` of worktree path) |
+| `branch` | `$ZSKILLS_REPORTS_DIR/verify-branch-{branch-name}.md` |
+| `last N` | `$ZSKILLS_REPORTS_DIR/verify-last-{N}.md` |
+| `last` | `$ZSKILLS_REPORTS_DIR/verify-last-1.md` |
 
 ### Report structure
 
@@ -533,13 +692,13 @@ to verify — not "3 blocks in explorer" but one per block.
 
 ### Index regeneration
 
-After writing the scope-specific report, regenerate `VERIFICATION_REPORT.md`
-in the repo root as an **index** of all verification reports:
+After writing the scope-specific report, regenerate `$ZSKILLS_AUDIT_DIR/VERIFICATION_REPORT.md`
+as an **index** of all verification reports:
 
-1. **Scan** `reports/verify-*.md` files
+1. **Scan** `$ZSKILLS_REPORTS_DIR/verify-*.md` files
 2. **For each file:** extract the H1 line (date, scope) and count `[ ]`
    checkboxes (action items remaining)
-3. **Write** `VERIFICATION_REPORT.md` with this structure:
+3. **Write** `$ZSKILLS_AUDIT_DIR/VERIFICATION_REPORT.md` with this structure:
 
 ```markdown
 # Verification Reports Index
@@ -551,8 +710,8 @@ Legend: ✅ all signed off, [ ] action items remain
 {Extract ALL `[ ]` items from all reports. For each, show the checkbox,
 the item title, and link to the source report file.}
 
-- [ ] Block Rotation sign-off — [verify-working-tree.md](reports/verify-working-tree.md)
-- [ ] Solver tolerance sign-off — [verify-last-3.md](reports/verify-last-3.md)
+- [ ] Block Rotation sign-off — [verify-working-tree.md]($ZSKILLS_REPORTS_DIR/verify-working-tree.md)
+- [ ] Solver tolerance sign-off — [verify-last-3.md]($ZSKILLS_REPORTS_DIR/verify-last-3.md)
 
 {If no `[ ]` items remain across any report, write: "All items signed off."}
 
@@ -567,11 +726,11 @@ re-verify or dismiss them.
 
 | Report | Date | Scope | Action Items |
 |--------|------|-------|:------------:|
-| [verify-working-tree.md](reports/verify-working-tree.md) | 2026-03-18 14:30 | working tree | 2 [ ] |
-| [verify-last-3.md](reports/verify-last-3.md) | 2026-03-17 09:15 | last 3 | ✅ |
+| [verify-working-tree.md]($ZSKILLS_REPORTS_DIR/verify-working-tree.md) | 2026-03-18 14:30 | working tree | 2 [ ] |
+| [verify-last-3.md]($ZSKILLS_REPORTS_DIR/verify-last-3.md) | 2026-03-17 09:15 | last 3 | ✅ |
 ```
 
-If there are no `reports/verify-*.md` files (e.g., all were cleaned up),
+If there are no `$ZSKILLS_REPORTS_DIR/verify-*.md` files (e.g., all were cleaned up),
 write just the header and "No verification reports found."
 
 ### Post-report tracking
@@ -580,6 +739,12 @@ After writing the report (or confirming verification is clean), create the
 complete step marker and update the fulfillment file if a tracking ID is
 present:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 MARKER_STEM="verify-changes"
 [ "$SCOPE" = "branch" ] && MARKER_STEM="verify-changes.final"
@@ -589,11 +754,13 @@ if [ -z "$PIPELINE_ID" ] && [ -f ".zskills-tracked" ]; then
   PIPELINE_ID=$(tr -d '[:space:]' < ".zskills-tracked")
 fi
 : "${PIPELINE_ID:=$MARKER_STEM.$TRACKING_ID}"
-printf 'completed: %s\n' "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'completed: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.verify-changes.$TRACKING_ID.complete"
 
 printf 'skill: verify-changes\nid: %s\nscope: %s\nstatus: complete\ndate: %s\n' \
-  "$TRACKING_ID" "$SCOPE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$SCOPE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.$MARKER_STEM.$TRACKING_ID"
 ```
 
@@ -614,9 +781,11 @@ printf 'skill: verify-changes\nid: %s\nscope: %s\nstatus: complete\ndate: %s\n' 
 - **Fix, don't just report.** When problems are found, fix them — then re-verify.
   The goal is a clean verification, not a list of issues left for the user.
 - **Start a dev server if needed.** "No dev server" is not an excuse to
-  skip manual verification. Run `npm start &`
-  — it takes 2 seconds. Only report "cannot verify" for genuinely
-  unavailable tooling (e.g., no cargo for codegen).
+  skip manual verification. Run `$DEV_SERVER_CMD &` (canonical form —
+  maintainers: see `references/canonical-config-prelude.md` §1 in the zskills
+  source) — it takes 2 seconds.
+  Only report "cannot verify" for genuinely unavailable tooling (e.g.,
+  no cargo for codegen).
 - **Be thorough but honest.** If something genuinely can't be verified,
   say so explicitly. Don't skip silently.
 - **Respect existing changes.** Never discard, revert, or overwrite uncommitted

@@ -230,20 +230,61 @@ fi
 
 # Case 6: verify the gate logic in the actual skill matches the
 # reference implementation's backoff table. Grep for each case arm.
-if grep -q '1) BACKOFF_MIN=10' "$REPO_ROOT/skills/run-plan/SKILL.md" \
-   && grep -q '2) BACKOFF_MIN=20' "$REPO_ROOT/skills/run-plan/SKILL.md" \
-   && grep -q '3) BACKOFF_MIN=40' "$REPO_ROOT/skills/run-plan/SKILL.md" \
-   && grep -q '\*) BACKOFF_MIN=60' "$REPO_ROOT/skills/run-plan/SKILL.md"; then
+if grep -q '1) BACKOFF_MIN=10' "$REPO_ROOT/skills/run-plan/modes/execute-phase.md" \
+   && grep -q '2) BACKOFF_MIN=20' "$REPO_ROOT/skills/run-plan/modes/execute-phase.md" \
+   && grep -q '3) BACKOFF_MIN=40' "$REPO_ROOT/skills/run-plan/modes/execute-phase.md" \
+   && grep -q '\*) BACKOFF_MIN=60' "$REPO_ROOT/skills/run-plan/modes/execute-phase.md"; then
   pass "backoff table in skill matches (10, 20, 40, 60)"
 else
   fail "backoff table in skill does not match reference 10/20/40/60"
 fi
 
 # Case 7: verify "On attempt 1 only" guidance for verify-cron scheduling.
-if grep -q 'On attempt 1 only' "$REPO_ROOT/skills/run-plan/SKILL.md"; then
+if grep -q 'On attempt 1 only' "$REPO_ROOT/skills/run-plan/modes/execute-phase.md"; then
   pass "skill documents 'On attempt 1 only' for verify-cron scheduling"
 else
   fail "skill missing 'On attempt 1 only' guidance"
+fi
+
+# Case 8: REMAINING_PHASES regex (#256) — the tightened pattern matches
+# ONLY rows whose Status column contains the glyph alone (modulo
+# whitespace). Narrative prose mentioning ⬚ in OTHER columns (e.g., a
+# disposition table's Finding column reviewing this very glyph) must
+# NOT inflate the count. Regression-guard: the old loose regex would
+# have miscounted the same fixture as 3 — that contrast assertion
+# proves the fixture actually exercises the difference.
+REGEX_FIXTURE=$(mktemp)
+trap '[ -n "$REGEX_FIXTURE" ] && rm -f "$REGEX_FIXTURE"' EXIT
+cat > "$REGEX_FIXTURE" <<'FIXTURE'
+## Progress Tracker
+
+| Phase | Status | Commit | Notes |
+|-------|--------|--------|-------|
+| 1 — Foo | ⬚ |  | |
+| 2 — Bar | ⬚ |  | |
+| 3 — Baz | ✅ | abc1234 | |
+
+## Round Disposition Table
+
+| # | Finding | Severity | Disposition |
+|---|---------|----------|-------------|
+| 1 | Glyph `⬚` parse fragility | MIN | Fixed via regex tightening (#256) |
+FIXTURE
+
+TIGHT_COUNT=$(grep -cE '^\|[^|]*\|[[:space:]]*⬚[[:space:]]*\|' "$REGEX_FIXTURE" || true)
+LOOSE_COUNT=$(grep -cE '^\|[^|]*\|[^|]*⬚' "$REGEX_FIXTURE" || true)
+
+if [ "$TIGHT_COUNT" = "2" ] && [ "$LOOSE_COUNT" = "3" ]; then
+  pass "case 8: REMAINING_PHASES tight regex counts 2 (only Status-col ⬚); loose regex would have miscounted 3"
+else
+  fail "case 8: REMAINING_PHASES regex — tight=$TIGHT_COUNT (expected 2), loose=$LOOSE_COUNT (expected 3)"
+fi
+
+# Case 8b: verify the skill source ships the TIGHT pattern, not the loose one.
+if grep -qF "'^\\|[^|]*\\|[[:space:]]*⬚[[:space:]]*\\|'" "$REPO_ROOT/skills/run-plan/modes/execute-phase.md"; then
+  pass "case 8b: skill source uses tight REMAINING_PHASES regex (#256)"
+else
+  fail "case 8b: skill source missing tight REMAINING_PHASES regex"
 fi
 
 echo ""

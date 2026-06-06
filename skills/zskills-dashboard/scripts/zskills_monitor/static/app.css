@@ -1,0 +1,1544 @@
+:root {
+  --bg: #0d1117;
+  --surface: #161b22;
+  --surface2: #1c2129;
+  --border: #30363d;
+  --text: #e6edf3;
+  --text-dim: #8b949e;
+  --accent: #58a6ff;
+  --accent2: #bc8cff;
+  --green: #3fb950;
+  --orange: #d29922;
+  --red: #f85149;
+  --pink: #f778ba;
+}
+
+* { box-sizing: border-box; margin: 0; padding: 0; }
+
+/* Dark-mode scrollbars (Firefox + WebKit/Chromium). Applies globally to
+   every scrollable container in the dashboard. */
+html { scrollbar-color: var(--border) var(--surface); scrollbar-width: thin; }
+*::-webkit-scrollbar { width: 10px; height: 10px; }
+*::-webkit-scrollbar-track { background: var(--surface); }
+*::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 5px;
+  border: 2px solid var(--surface);
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--text-dim); }
+*::-webkit-scrollbar-corner { background: var(--surface); }
+
+html, body {
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif;
+  line-height: 1.5;
+  min-height: 100vh;
+}
+
+code, pre, .mono {
+  font-family: 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 0.9em;
+}
+
+.muted { color: var(--text-dim); }
+
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 16px 24px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 5;
+}
+
+.topbar h1 {
+  font-size: 1.25rem;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+  font-weight: 600;
+  margin: 0;
+}
+
+/* Issue #988 — the dashboard title is an anchor to the deployed docs
+ * page anchored at the dashboard section. Inherit color from the h1
+ * (accent) so the link reads as part of the title, not a generic link. */
+.topbar h1 a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.topbar h1 a:hover,
+.topbar h1 a:focus-visible {
+  text-decoration: underline;
+  outline: none;
+}
+
+/* Under Construction marker removed — dashboard is production-ready. */
+
+.topbar-meta {
+  font-size: 0.85rem;
+}
+
+.conn-banner {
+  background: var(--red);
+  color: #fff;
+  padding: 8px 24px;
+  text-align: center;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+
+.errors-banner {
+  background: var(--surface2);
+  border-bottom: 1px solid var(--red);
+  padding: 8px 24px;
+}
+
+.errors-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.errors-list li {
+  color: var(--red);
+  font-size: 0.85rem;
+}
+
+.errors-list li .err-source {
+  color: var(--orange);
+  font-weight: 600;
+  margin-right: 8px;
+}
+
+.activity-strip {
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  padding: 8px 24px;
+  max-width: 1600px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 12px;
+  align-items: start;
+  min-height: 60px;
+  height: 140px;
+  max-height: 50vh;
+  overflow-x: hidden;
+  overflow-y: auto;
+  resize: vertical;
+}
+/* Dark-mode-visible resize grip on the bottom-right corner. The default
+   browser handle is light-gray dots that disappear on the dark surface.
+   Lines drawn at 45° in --text-dim against --surface remain legible. */
+.activity-strip::-webkit-resizer {
+  background-color: var(--surface);
+  background-image: linear-gradient(
+    135deg,
+    transparent 0%, transparent 30%,
+    var(--text-dim) 30%, var(--text-dim) 40%,
+    transparent 40%, transparent 55%,
+    var(--text-dim) 55%, var(--text-dim) 65%,
+    transparent 65%, transparent 80%,
+    var(--text-dim) 80%, var(--text-dim) 90%,
+    transparent 90%
+  );
+}
+.strip-title {
+  margin: 0;
+  font-size: 0.85rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text);
+  align-self: start;
+}
+.activity-strip-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;          /* Allow grid track to shrink below content min */
+}
+.activity-strip-body .activity-row { min-width: 0; }
+.activity-strip-body .activity-row > * {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tablist {
+  display: flex;
+  gap: 2px;
+  padding: 8px 24px 0;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  max-width: 1600px;
+  margin: 0 auto;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scroll-snap-type: x proximity;
+  position: relative;
+}
+.tab {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-bottom: none;
+  border-radius: 6px 6px 0 0;
+  color: var(--text-dim);
+  font-family: inherit;
+  font-size: 0.82rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  padding: 8px 18px;
+  margin-bottom: -1px;
+  cursor: pointer;
+  flex-shrink: 0;
+  scroll-snap-align: start;
+  white-space: nowrap;
+  transition: background 0.12s, color 0.12s;
+}
+.tab:hover {
+  background: var(--surface);
+  color: var(--text);
+}
+.tab[aria-selected="true"] {
+  background: var(--bg);
+  color: var(--text);
+  border-color: var(--border);
+  border-top: 2px solid var(--accent);
+  padding-top: 7px;
+  font-weight: 600;
+  position: relative;
+  z-index: 1;
+}
+.tab:focus-visible {
+  outline: none;
+  box-shadow: inset 0 0 0 2px rgba(88, 166, 255, 0.5);
+  border-radius: 6px 6px 0 0;
+}
+/* Unread-changes dot on inactive tabs (issue #802). Decorative;
+   screen readers get the adjacent .sr-only "(updated)" text. The dot
+   never shows on the active tab (cleared on view via setActiveTab). */
+.tab-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-left: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  vertical-align: middle;
+}
+.tab-dot[hidden] { display: none; }
+.tabpanels {
+  padding: 16px 24px;
+  max-width: 1600px;
+  margin: 0 auto;
+  display: block;
+}
+.tabpanel { display: block; }
+.tabpanel[hidden] { display: none; }
+@media (max-width: 700px) {
+  .tablist { padding: 0 12px; }
+  .tab { padding: 10px 12px; }
+  .activity-strip { padding: 8px 12px; }
+  .tabpanels { padding: 12px; }
+}
+
+.card-worktree-row .mono { font-size: 0.8em; }
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 120px;
+}
+
+.panel-title {
+  font-size: 0.95rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+
+.panel-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.empty {
+  font-size: 0.85rem;
+  font-style: italic;
+}
+
+.card {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 10px 12px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.card:hover,
+.card:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+  box-shadow: 0 0 0 2px rgba(88, 166, 255, 0.25);
+}
+
+.card.dim { opacity: 0.55; }
+
+.card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-title {
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* card-title-link — used when an entry (plan / issue / branch) has a
+   GitHub URL we can link to. Matches card-title visual weight; underline
+   only on hover so cards still feel like cards, not link lists. */
+.card-title-link {
+  font-weight: 600;
+  color: var(--text);
+  text-decoration: none;
+}
+.card-title-link:hover,
+.card-title-link:focus {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+/* PR link in the activity strip — subtle, matches surrounding a-parent
+   styling but turns into a link on hover. */
+.activity-row .a-pr-link {
+  text-decoration: none;
+}
+.activity-row .a-pr-link:hover,
+.activity-row .a-pr-link:focus {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.card-sub {
+  color: var(--text-dim);
+  font-size: 0.85rem;
+}
+
+.card-blurb {
+  color: var(--text-dim);
+  font-size: 0.85rem;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.pill {
+  display: inline-block;
+  padding: 1px 8px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+}
+
+.pill-status-active   { color: var(--accent); border-color: var(--accent); }
+.pill-status-done     { color: var(--green); border-color: var(--green); }
+.pill-status-blocked  { color: var(--red); border-color: var(--red); }
+.pill-status-paused   { color: var(--orange); border-color: var(--orange); }
+
+.pill-landed-full                { color: var(--green); border-color: var(--green); }
+.pill-landed-partial             { color: var(--orange); border-color: var(--orange); }
+.pill-landed-pr-ready            { color: var(--accent); border-color: var(--accent); }
+.pill-landed-pr-needs-attention  { color: var(--orange); border-color: var(--orange); }
+.pill-landed-failed              { color: var(--red); border-color: var(--red); }
+.pill-landed-not                 { color: var(--text-dim); border-color: var(--border); }
+
+.label-chip {
+  display: inline-block;
+  padding: 2px 8px;
+  margin-right: 4px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: rgba(88, 166, 255, 0.1);
+  border: 1px solid rgba(88, 166, 255, 0.3);
+  border-radius: 999px;
+  color: var(--accent);
+}
+
+/* Skip-reason chip (issue #445, #721) — surfaces tracker-derived skip class
+   for Ready-column issues. Severity-binned palette: magenta for reasons
+   that need a human (needs-decision, bug-unclear-cause), blue for
+   "queued for /draft-plan" (plan-scale), dim grey for agent-parked
+   (deferred), gray-with-fill for "parked" (unresearched). Tinted
+   background + heavier border + bolder text gives chips real visual
+   weight against the dark dashboard surface. */
+.skip-chip {
+  display: inline-block;
+  padding: 3px 10px;
+  margin: 4px 4px 4px 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: rgba(247, 120, 186, 0.14);
+  border: 1px solid var(--pink);
+  border-left-width: 4px;
+  border-radius: 4px;
+  color: var(--pink);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* needs-decision and bug-unclear-cause inherit the default magenta —
+   both are "needs human now" reasons. No override needed. */
+
+/* deferred — agent parked the issue (no human action required).
+   Dim grey/neutral styling distinct from pink needs-decision. */
+.skip-chip--deferred {
+  background: rgba(139, 148, 158, 0.12);
+  border-color: var(--text-dim);
+  color: var(--text-dim);
+}
+
+.skip-chip--plan-scale {
+  background: rgba(88, 166, 255, 0.14);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.skip-chip--unresearched {
+  background: rgba(139, 148, 158, 0.18);
+  border-color: var(--text-dim);
+  color: var(--text);
+}
+
+/* Phase 2 (DASHBOARD_RUNSTATUS_CLEANUP) — Plans-side skip chip.
+   Ephemeral (cleared by claim-acquire / pin-toggle / × dismiss).
+   The plan's skip chip wraps two children — a label span and a × button —
+   so override the base inline-block to inline-flex for vertical centering.
+   Code-specific variant for mode-mismatch reuses the magenta palette
+   (visual idiom continuity with the issues-side needs-decision chip). */
+.skip-chip--mode-mismatch {
+  background: rgba(247, 120, 186, 0.14);
+  border-color: var(--pink);
+  color: var(--pink);
+}
+.skip-chip:has(> .skip-dismiss-btn) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0;
+  padding-right: 6px;
+}
+.skip-chip-label { display: inline-block; }
+.skip-dismiss-btn {
+  background: transparent;
+  border: 0;
+  color: inherit;
+  cursor: pointer;
+  padding: 0 0 0 6px;
+  margin: 0;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+}
+.skip-dismiss-btn svg { width: 12px; height: 12px; }
+.skip-dismiss-btn:hover,
+.skip-dismiss-btn:focus { opacity: 0.7; outline: none; }
+
+/* Claim chip (fix-issues claim — plans/fix-issues-claims.md Phase 3).
+   Green to read as "active healthy work happening"; matches skip-chip's
+   bordered-pill + tinted-background aesthetic so the palette feels
+   coherent rather than introducing a third visual language. */
+.claim-chip--in-flight {
+  display: inline-block;
+  padding: 3px 10px;
+  margin: 4px 4px 4px 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: rgba(63, 185, 80, 0.14);
+  border: 1px solid var(--green);
+  border-left-width: 4px;
+  border-radius: 4px;
+  color: var(--green);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Issue #912 — stale claim chip. A /run-plan pipeline that died mid-flight
+   leaves an orphaned claim.json; collect.py tags it stale (age >6h). The
+   card is NOT hard-locked (the X is re-enabled so the user can clear it);
+   the chip recolours from the live green to a muted amber to read as
+   "dead, recoverable" rather than "actively working". */
+.claim-chip--stale {
+  background: rgba(210, 153, 34, 0.14);
+  border-color: var(--yellow, #d29922);
+  color: var(--yellow, #d29922);
+  cursor: help;
+}
+
+/* Closure-reason chip (#687) — muted pill for "not planned" / "closed"
+   on Completed-column issue cards. Matches claim-chip--in-flight's pill
+   aesthetic but uses neutral grey to read as informational, not active. */
+.closure-chip {
+  display: inline-block;
+  padding: 1px 8px;
+  margin: 4px 4px 4px 0;
+  font-size: 0.75rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface);
+  border: 1px solid var(--text-dim);
+  border-radius: 999px;
+  color: var(--text-dim);
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+/* Visual signal that a card is drag-disabled (claim chip sets this). */
+.card[aria-disabled="true"] {
+  cursor: not-allowed;
+  opacity: 0.85;
+}
+
+.progress {
+  height: 4px;
+  background: var(--surface);
+  border-radius: 2px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+}
+
+.progress-fill {
+  height: 100%;
+  background: var(--accent);
+}
+
+.activity-row {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.85rem;
+  padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+
+.activity-row:last-child { border-bottom: none; }
+
+.activity-row .a-pipe { color: var(--accent2); }
+.activity-row .a-skill { color: var(--accent); }
+.activity-row .a-status-pass    { color: var(--green); border-color: var(--green); }
+.activity-row .a-status-fail    { color: var(--red); border-color: var(--red); }
+.activity-row .a-status-running { color: var(--orange); border-color: var(--orange); }
+/* Phase 3 (DASHBOARD_RUNSTATUS_CLEANUP) — skip pill. Pink matches the
+   per-card .skip-chip's magenta so the activity-feed entry reads as the
+   same semantic family as the chip on the corresponding ready card. */
+.activity-row .a-status-skip    { color: var(--pink); border-color: var(--pink); }
+.activity-row .a-parent { color: var(--text-dim); font-style: italic; margin-left: 6px; }
+.activity-row .a-subject { color: var(--text); }
+.activity-row .a-time { color: var(--text-dim); }
+
+.modal-root {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  padding: 40px 16px;
+  overflow-y: auto;
+}
+
+/* The class selector above otherwise wins by source order against the
+   browser-default `[hidden] { display: none }` rule (equal specificity),
+   leaving the modal permanently visible. Restore the default. */
+.modal-root[hidden] {
+  display: none;
+}
+
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.7);
+}
+
+.modal-card {
+  position: relative;
+  z-index: 1;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  width: min(900px, 100%);
+  max-height: calc(100vh - 80px);
+  overflow-y: auto;
+  padding: 0;
+  outline: none;
+}
+
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 16px 20px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface2);
+  position: sticky;
+  top: 0;
+}
+
+.modal-title {
+  font-size: 1.1rem;
+  color: var(--text);
+}
+
+.modal-close {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--text);
+  font-size: 1.2rem;
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.modal-close:hover,
+.modal-close:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+.modal-body {
+  padding: 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.modal-body h3 {
+  font-size: 0.9rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  margin-top: 8px;
+}
+
+.modal-body pre {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+
+.phase-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.phase-row {
+  display: grid;
+  grid-template-columns: max-content 1fr max-content;
+  gap: 10px;
+  align-items: center;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px 10px;
+  font-size: 0.88rem;
+}
+
+.phase-row .phase-status-done    { color: var(--green); }
+.phase-row .phase-status-pending { color: var(--text-dim); }
+.phase-row .phase-status-active  { color: var(--accent); }
+.phase-row .phase-commit-ref { color: var(--accent2); }
+.phase-row .phase-commit-pending { color: var(--text-dim); font-style: italic; }
+
+.work-items {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.work-items li {
+  font-size: 0.85rem;
+  color: var(--text-dim);
+  display: flex;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+.work-items input[type=checkbox] {
+  pointer-events: none;
+  margin-top: 4px;
+}
+
+/* ---------------------------------------------------------------- Phase 7 */
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.panel-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}
+
+.panel-head .panel-title {
+  border-bottom: none;
+  padding-bottom: 0;
+}
+
+.copy-btn,
+.add-mini-btn {
+  background: var(--surface);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 9px;
+  font-size: 0.8rem;
+  cursor: pointer;
+  font-family: inherit;
+}
+.copy-btn { margin-left: auto; }
+
+.copy-btn:hover,
+.copy-btn:focus-visible,
+.add-mini-btn:hover,
+.add-mini-btn:focus-visible {
+  border-color: var(--accent);
+  outline: none;
+}
+
+/* Columns layout */
+
+.columns {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+}
+
+@media (min-width: 700px) {
+  .columns.columns-3 { grid-template-columns: 1fr 1fr 1fr; }
+  .columns.columns-2 { grid-template-columns: 1fr 1fr; }
+}
+
+.column {
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 60px;
+}
+
+.column-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.4em;
+  padding: 2px 4px;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+
+/* Push the move-all chevron group to the trailing edge of the column-head
+   while keeping the label/count pair tight (gap: 0.4em) at the leading
+   edge. Replaces the previous `justify-content: space-between` which
+   spread three children evenly and produced "Drafted66" — count touching
+   label — when the column was narrow. */
+.column-head .move-all-group { margin-left: auto; }
+
+/* Per-column collapse toggle (chevron at the trailing edge of column-head).
+   When no .move-all-group is present (Completed in the below-band, the
+   right-edge of Triage/Ready when neither side renders a move-all), the
+   toggle itself takes the margin-left:auto to stay right-aligned. Issue
+   #700 — enlarged from 0.9em/0 0.2em to 1.1em/2px 6px for a bigger hit
+   target + visual weight; subtle background on hover so the toggle reads
+   as interactive. */
+/* SVG icons inside buttons: vertical centering. */
+button svg { display: inline-block; vertical-align: middle; }
+
+/* Shared base for column-header action buttons (move-all + collapse toggle).
+   Ensures consistent height, padding, and border treatment. */
+.column-head-btn {
+  background: var(--surface2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 3px 7px;
+  cursor: pointer;
+  font-family: inherit;
+  min-width: 28px;
+  min-height: 26px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+.column-head-btn:hover,
+.column-head-btn:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(88, 166, 255, 0.12);
+  outline: none;
+}
+
+.column-collapse-toggle {
+  margin-left: 0.4em;
+  width: 28px;
+}
+.column-head > .column-collapse-toggle:last-child {
+  margin-left: auto;
+}
+.column-head .move-all-group + .column-collapse-toggle {
+  margin-left: 0.4em;
+}
+/* collapse-toggle hover/focus handled by .column-head-btn base */
+
+/* Collapsed: hide the dropzone list; keep the header visible with count +
+   toggle. The column itself stays in the flex/grid flow so its width is
+   preserved — a collapsed column reads as a thin header strip with mini-card
+   previews so the user gets content without expanding. */
+.column.collapsed > .dropzone {
+  display: none;
+}
+.column.collapsed {
+  border-left: 3px solid var(--accent);
+  background: var(--surface);
+}
+.column.collapsed > .column-head {
+  opacity: 0.7;
+  font-size: 0.7rem;
+}
+
+/* Collapsed-column preview list. Rendered by JS when a column is collapsed;
+   removed when expanded (applyCollapseStateToColumn removes it). Shows
+   compact mini-card rows so collapsed columns convey content at a glance. */
+.collapsed-summary {
+  padding: 4px 6px;
+  margin-top: 2px;
+  cursor: pointer;
+  border-radius: 0 0 4px 4px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-grow: 1;
+}
+.collapsed-summary-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  padding: 3px 6px;
+  font-size: 0.78rem;
+  border-radius: 3px;
+  background: rgba(88, 166, 255, 0.04);
+  transition: background 0.12s;
+  min-width: 0;
+}
+.collapsed-summary-row:hover {
+  background: rgba(88, 166, 255, 0.1);
+}
+.collapsed-summary-id {
+  color: var(--accent);
+  font-weight: 600;
+  flex-shrink: 0;
+  font-size: 0.75rem;
+}
+.collapsed-summary-title {
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+.collapsed-summary-more {
+  padding: 2px 6px;
+  font-size: 0.72rem;
+  color: var(--text-dim);
+  font-style: italic;
+}
+
+/* Per-row dot indicators — colored circles showing chip type at a glance. */
+.collapsed-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+  margin-top: 1px;
+  background: var(--text-dim);
+}
+.collapsed-dot--in-flight       { background: var(--green); box-shadow: 0 0 4px rgba(63, 185, 80, 0.5); }
+.collapsed-dot--plan-scale      { background: var(--accent); }
+.collapsed-dot--needs-decision  { background: var(--pink); }
+.collapsed-dot--deferred        { background: var(--text-dim); }
+.collapsed-dot--bug-unclear-cause { background: var(--pink); }
+
+/* Aggregate footer — summarizes chip counts across the whole column. */
+.collapsed-summary-footer {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 6px 1px;
+  margin-top: auto;
+  border-top: 1px solid var(--border);
+  align-items: center;
+  justify-content: center;
+}
+.collapsed-footer-badge {
+  font-size: 0.7rem;
+  font-weight: 600;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  background: transparent;
+}
+.collapsed-footer-badge--in-flight {
+  color: var(--green);
+  border-color: var(--green);
+  background: rgba(63, 185, 80, 0.1);
+}
+.collapsed-footer-badge--plan-scale {
+  color: var(--accent);
+  border-color: var(--accent);
+  background: rgba(88, 166, 255, 0.1);
+}
+.collapsed-footer-badge--needs-decision {
+  color: var(--pink);
+  border-color: var(--pink);
+  background: rgba(247, 120, 186, 0.1);
+}
+.collapsed-footer-badge--deferred {
+  color: var(--text-dim);
+  border-color: var(--text-dim);
+  background: rgba(139, 148, 158, 0.1);
+}
+.collapsed-footer-badge--bug-unclear-cause {
+  color: var(--pink);
+  border-color: var(--pink);
+  background: rgba(247, 120, 186, 0.1);
+}
+
+.dropzone {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 32px;
+  padding: 2px;
+  flex: 1;
+}
+
+/* Issue #675 — Section-nav pill strip. Pinned row of pills at the top of
+   each panel showing section labels + counts. Each pill is a button that
+   scrolls to the target section. Sticky positioning keeps the strip
+   visible during vertical scroll. */
+.section-nav-strip {
+  display: flex;
+  gap: 6px;
+  padding: 6px 4px;
+  margin-bottom: 8px;
+  position: sticky;
+  top: 52px; /* below .topbar (≈52px tall with padding+border) */
+  z-index: 3;
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+  flex-wrap: wrap;
+}
+
+.section-nav-pill {
+  background: var(--surface2);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 3px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  cursor: pointer;
+  font-family: inherit;
+  white-space: nowrap;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+}
+
+.section-nav-pill:hover,
+.section-nav-pill:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  background: rgba(88, 166, 255, 0.1);
+  outline: none;
+}
+
+/* Issue #676 — Completed-window dropdown in the Completed column header.
+   Matches the column-head's compact typographic scale. Sits inline after
+   the count badge, before the collapse toggle. */
+.completed-window-select {
+  background: var(--surface);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 4px;
+  font-size: 0.72rem;
+  font-family: inherit;
+  cursor: pointer;
+  margin-left: 0.3em;
+  line-height: 1.4;
+}
+
+.completed-window-select:hover,
+.completed-window-select:focus-visible {
+  border-color: var(--accent);
+  color: var(--text);
+  outline: none;
+}
+
+/* Phase 3 — Below-panel band (Backlog | Discarded | Completed). Standalone
+   grid sibling of `.columns` (D3 — NOT composed with .columns-2). The
+   dashed border-top creates a visual separator from the active row so
+   the band reads as "off the active flow". `.below-panel-band[hidden]`
+   collapses the entire block when ALL sub-columns are empty (W3.7);
+   Backlog ALONE renders even when empty, with a placeholder drop-target.
+   Issues-side band keeps 2 sub-columns (discarded is plans-only in v1
+   per #677); the plans-side band uses 3 sub-columns when discarded is
+   present (`[data-kind="plan"]` selector). */
+.below-panel-band {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 8px;
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+@media (min-width: 700px) {
+  .below-panel-band { grid-template-columns: 1fr 1fr; }
+  .below-panel-band[data-kind="plan"] { grid-template-columns: 1fr 1fr 1fr; }
+}
+
+.below-panel-band[hidden] { display: none; }
+
+/* Empty-Backlog placeholder — visible affordance for the drop-target. */
+.dropzone-placeholder {
+  list-style: none;
+  padding: 8px 6px;
+  text-align: center;
+  font-size: 0.85rem;
+  font-style: italic;
+  border: 1px dashed var(--border);
+  border-radius: 4px;
+}
+
+/* Phase 3 — Truncation banner (W3.7b). Non-dismissable, appears above
+   the Issues panel below-band when snap.flags.closed_issues_truncated
+   is true. Disappears automatically on the next snapshot where the
+   flag is absent / false. */
+.truncation-banner {
+  margin-top: 8px;
+  padding: 6px 10px;
+  font-size: 0.85rem;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--orange);
+  border-radius: 4px;
+  background: var(--surface2);
+}
+
+.dropzone.drop-target {
+  background: rgba(88, 166, 255, 0.1);
+  border-radius: 4px;
+}
+
+/* Phase 4 / W4.2 — Completed is read-only. The onDrop handler rejects
+   drops onto Completed (defense-in-depth), but the user shouldn't see
+   any "this is a drop target" affordance — neither at rest nor while
+   dragging over. The CSS layer makes the rejection visible BEFORE the
+   user releases: cursor reads as not-allowed; no hover highlight. */
+.dropzone[data-column="completed"] {
+  cursor: not-allowed;
+}
+
+.dropzone[data-column="completed"].drop-target {
+  /* Override the blue tint .dropzone.drop-target paints on every
+     dropzone during dragenter. Completed should never read as a
+     viable target. */
+  background: transparent;
+}
+
+.dropzone .card {
+  cursor: grab;
+}
+
+.dropzone .card.dragging {
+  opacity: 0.4;
+}
+
+/* Insertion-point indicator rendered during drag at the computed drop
+   position inside .dropzone. pointer-events: none keeps the element
+   from firing dragenter/dragleave on the parent (would cause flicker).
+   Subtle horizontal accent line; takes no flex-basis so it doesn't
+   shift surrounding cards perceptibly. */
+.drop-indicator {
+  height: 3px;
+  background: var(--accent);
+  border-radius: 2px;
+  pointer-events: none;
+  flex: 0 0 3px;
+  margin: 0;
+}
+
+.card-controls {
+  display: flex;
+  gap: 2px;
+  margin-top: 4px;
+}
+
+.move-btn {
+  background: var(--surface);
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 6px;
+  font-size: 0.78rem;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1;
+  min-width: 24px;
+  min-height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.12s, color 0.12s, border-color 0.12s;
+}
+
+.move-btn:hover,
+.move-btn:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  outline: none;
+}
+
+.move-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+/* Column-header chevron buttons (move-all). Issue #700 — restyled to match
+   the pill-pattern (section-nav-pill) for visual consistency: rounded
+   border-radius, slightly more padding, and smooth transitions. Sits in the
+   column-head flex row. */
+.move-all-group {
+  display: inline-flex;
+  gap: 3px;
+  margin-left: auto;
+}
+
+/* move-all-btn inherits from .column-head-btn; no overrides needed. */
+
+/* Skipped-card shake — fires for cards left behind by a column move-all
+   because they're claimed (aria-disabled="true"). Visible jitter (~8px
+   each side) over ~400ms; the JS toggles `.shake` for that duration. */
+@keyframes shake-skip {
+  0%   { transform: translateX(0); }
+  12%  { transform: translateX(-8px); }
+  24%  { transform: translateX(7px); }
+  36%  { transform: translateX(-6px); }
+  48%  { transform: translateX(6px); }
+  60%  { transform: translateX(-5px); }
+  72%  { transform: translateX(4px); }
+  84%  { transform: translateX(-3px); }
+  100% { transform: translateX(0); }
+}
+
+.card.shake {
+  animation: shake-skip 400ms ease-in-out;
+}
+
+.mode-chip {
+  background: transparent;
+  border: 1px solid var(--accent2);
+  color: var(--accent2);
+  border-radius: 999px;
+  padding: 1px 8px;
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  cursor: pointer;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+
+/* Queued + inherit (issue #814): subtle filled button, not the old
+   dashed-dim ghost. Must read as a real, clickable button. Greyer than
+   the colored explicit-override below to still signal "default / preference". */
+.mode-chip[data-state="queued"][data-source="inherit"] {
+  background: var(--border);
+  border-color: var(--border);
+  color: var(--text);
+  border-style: solid;
+}
+
+/* Queued + explicit override: colored outline. */
+.mode-chip[data-state="queued"][data-source="explicit"] {
+  background: transparent;
+  border-color: var(--accent2);
+  color: var(--accent2);
+}
+
+/* Running-phase: colorized + escalate affordance. Chip text reads
+   "phase ↑ finish" — the ↑ indicates the one-way upgrade direction. */
+.mode-chip[data-state="running-phase"] {
+  background: var(--accent2);
+  border-color: var(--accent2);
+  color: var(--bg);
+  font-weight: 600;
+}
+
+/* Running-finish: colorized + locked. Click is a no-op (button is
+   disabled in JS). cursor:not-allowed + matched hover state so nothing
+   visually invites a click. */
+.mode-chip[data-state="running-finish"] {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+  cursor: not-allowed;
+  font-weight: 600;
+  opacity: 0.95;
+}
+
+.mode-chip[data-state="running-finish"]:hover,
+.mode-chip[data-state="running-finish"]:focus-visible {
+  filter: none;
+  border-color: var(--accent);
+}
+
+.mode-chip-lock {
+  display: inline-flex;
+  align-items: center;
+}
+
+.mode-chip:not([data-state="running-finish"]):hover,
+.mode-chip:not([data-state="running-finish"]):focus-visible {
+  outline: none;
+  filter: brightness(1.15);
+  border-color: var(--accent);
+}
+
+.remove-btn {
+  background: transparent;
+  border: 1px solid var(--border);
+  color: var(--red);
+  border-radius: 4px;
+  padding: 1px 6px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.remove-btn:hover,
+.remove-btn:focus-visible {
+  border-color: var(--red);
+  outline: none;
+}
+
+/* Issue #884 — claim-locked X (discard) button. Dimmed + not-allowed
+   cursor; no hover affordance so nothing invites a click. The disabled
+   attribute already blocks the click in the browser; this makes the lock
+   visible. Matches the .move-btn:disabled dim idiom. */
+.remove-btn:disabled,
+.remove-btn.claim-locked {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+.remove-btn:disabled:hover,
+.remove-btn.claim-locked:hover,
+.remove-btn:disabled:focus-visible,
+.remove-btn.claim-locked:focus-visible {
+  border-color: var(--border);
+}
+
+/* Issue #884 — claim-locked plan card. The card is already non-draggable
+   (render drops the draggable attr when a claim is held); suppress pointer
+   events on the drag surface so a mousedown never even begins a drag
+   gesture. The interactive children (claim chip, copy button) re-enable
+   pointer events so they remain clickable. */
+.card.claim-locked {
+  cursor: not-allowed;
+}
+.card.claim-locked .claim-chip,
+.card.claim-locked .copy-btn {
+  cursor: pointer;
+}
+
+/* Copy-to-clipboard button — sits at the trailing edge of .card-controls.
+   Inherits .move-btn base styling; margin-left: auto pushes it right so
+   it visually separates from the move/remove cluster. */
+.copy-btn {
+  margin-left: auto;
+}
+
+.toast-region {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  pointer-events: none;
+}
+
+.toast {
+  background: var(--surface);
+  border: 1px solid var(--red);
+  border-radius: 6px;
+  padding: 8px 12px;
+  color: var(--text);
+  font-size: 0.85rem;
+  max-width: 360px;
+  pointer-events: auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.toast.toast-info { border-color: var(--accent); }
+
+.toast-close {
+  background: transparent;
+  color: var(--text-dim);
+  border: none;
+  cursor: pointer;
+  font-size: 1rem;
+  font-family: inherit;
+  line-height: 1;
+}
+
+.toast-close:hover,
+.toast-close:focus-visible {
+  color: var(--text);
+  outline: none;
+}
+
+/* Issue #717 — Branch state pills. Inline pill showing LOCAL/REMOTE state. */
+.branch-state-pill {
+  display: inline-block;
+  padding: 1px 8px;
+  margin-left: 6px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.branch-state-pill--local-remote { color: var(--green); border-color: var(--green); }
+.branch-state-pill--local        { color: var(--orange); border-color: var(--orange); }
+.branch-state-pill--remote       { color: var(--text-dim); border-color: var(--border); }
+
+/* Config-protected shield (cleanup.protected_branches). Signals that
+   /cleanup-merged skips this branch — NOT GitHub branch protection. */
+.branch-protected-shield {
+  display: inline-block;
+  margin-left: 6px;
+  font-size: 0.82rem;
+  line-height: 1;
+  cursor: help;
+}
+
+/* Branch card layout — keep name + state pill flush-left next to the
+   checkbox; push the timestamp / worktree age to the trailing edge so the
+   row reads as "[✓ name PILL] ............ time" instead of space-between
+   scattering the name into the middle of the card. */
+.card[data-kind="branch"] .branch-time,
+.card[data-kind="branch"] .branch-age {
+  margin-left: auto;
+  white-space: nowrap;
+}
+.card[data-kind="branch"] .card-worktree-row {
+  justify-content: flex-start;
+}
+
+/* Issue #717 — Branch section container. Each of Active/Landed/Remote-only
+   is a collapsible section within the branches panel. */
+.branch-section {
+  margin-bottom: 12px;
+}
+.branch-section-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: var(--surface2);
+  border: 1px solid var(--border);
+  border-radius: 6px 6px 0 0;
+  cursor: pointer;
+  user-select: none;
+}
+.branch-section-head:hover {
+  background: rgba(88, 166, 255, 0.06);
+}
+.branch-section-label {
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: var(--text);
+}
+.branch-section-count {
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.branch-section-toggle {
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  padding: 2px 6px;
+  cursor: pointer;
+  font-family: inherit;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s, color 0.12s;
+  margin-left: auto;
+}
+.branch-section-toggle:hover,
+.branch-section-toggle:focus-visible {
+  color: var(--text);
+  border-color: var(--accent);
+  outline: none;
+}
+.branch-section-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0;
+}
+.branch-section.collapsed .branch-section-body {
+  display: none;
+}
+.branch-section.collapsed .branch-section-head {
+  border-radius: 6px;
+  opacity: 0.85;
+}
+
+/* Issue #717 — Bulk copy toolbar per branch section. */
+.branch-bulk-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 8px;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.branch-bulk-bar label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  cursor: pointer;
+  font-size: 0.78rem;
+  color: var(--text-dim);
+}
+.branch-bulk-bar label:hover {
+  color: var(--text);
+}
+.branch-bulk-copy-btn {
+  background: var(--surface);
+  color: var(--accent);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  font-family: inherit;
+  transition: border-color 0.12s, color 0.12s, background 0.12s;
+  white-space: nowrap;
+}
+.branch-bulk-copy-btn:hover,
+.branch-bulk-copy-btn:focus-visible {
+  border-color: var(--accent);
+  background: rgba(88, 166, 255, 0.1);
+  color: var(--text);
+  outline: none;
+}
+
+/* Issue #717 — Per-card checkbox for branch selection. */
+.branch-select-cb {
+  accent-color: var(--accent);
+  cursor: pointer;
+  margin-right: 4px;
+  flex-shrink: 0;
+}
+

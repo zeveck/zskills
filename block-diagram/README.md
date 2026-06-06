@@ -7,9 +7,9 @@ They demonstrate how to extend Z Skills with domain-specific workflows.
 
 | Skill | Lines | Purpose |
 |-------|------:|---------|
-| `/add-block` | 633 | Full lifecycle for adding block types: plan, implement, register, UI, docs, tests, example, codegen, runtime, verification, landing |
-| `/add-example` | 247 | Example model creation: research concept, design layout, build model file, register, test, screenshot, verify |
-| `/model-design` | 250 | Layout guidelines for block diagrams and state charts based on MAAB/NASA standards |
+| `/add-block` | 878 | Full lifecycle for adding block types: plan, implement, register, UI, docs, tests, example, codegen, runtime, verification, landing |
+| `/add-example` | 390 | Example model creation: research concept, design layout, build model file, register, test, screenshot, verify |
+| `/model-design` | 252 | Layout guidelines for block diagrams and state charts based on MAAB/NASA standards |
 
 ## Using These Skills
 

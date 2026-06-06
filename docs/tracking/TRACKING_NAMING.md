@@ -3,7 +3,7 @@
 Authoritative specification for the tracking-marker naming scheme used by
 `hooks/block-unsafe-project.sh.template` and by every skill that writes
 under `.zskills/tracking/`. Adopted as the baseline for Phases 2-6 of
-`plans/UNIFY_TRACKING_NAMES.md`.
+`docs/plans/UNIFY_TRACKING_NAMES.md`.
 
 ## Background
 
@@ -48,7 +48,7 @@ three or fewer glob sites. Delegation is natural: a child skill writes
 siblings into the parent's subdirectory using the parent's
 `PIPELINE_ID`.
 
-This is a prescriptive choice by `plans/UNIFY_TRACKING_NAMES.md`, not a
+This is a prescriptive choice by `docs/plans/UNIFY_TRACKING_NAMES.md`, not a
 deferral. No blocker was uncovered during Phase 1 research, so the
 baseline stands; the **implementer override clause** (§"Blocker
 evidence" in the plan) was not triggered.
@@ -222,8 +222,8 @@ kicked off by a human interaction at least a second apart). The
 8-char issue-title slug is a convenience tag so the `PIPELINE_ID` is
 still legible to a human reading logs.
 
-Per the shared conventions in `plans/UNIFY_TRACKING_NAMES.md`, every
-writer sources `scripts/sanitize-pipeline-id.sh` before writing the
+Per the shared conventions in `docs/plans/UNIFY_TRACKING_NAMES.md`, every
+writer sources `.claude/skills/create-worktree/scripts/sanitize-pipeline-id.sh` before writing the
 constructed ID to disk. The sanitizer collapses any character outside
 `[a-zA-Z0-9._-]` into `_` and truncates to 128 bytes — safe for
 filesystem and glob use.
@@ -233,7 +233,7 @@ filesystem and glob use.
 **Decision: `.landed` is NOT a tracking marker.**
 
 `.landed` is a separate artifact written at worktree-root by
-`/commit land` and `scripts/write-landed.sh` when cherry-picked
+`/commit land` and `.claude/skills/commit/scripts/write-landed.sh` when cherry-picked
 commits have been confirmed on `main`. It records landing state for
 worktree-cleanup tools; it does not participate in pre-commit
 enforcement and is not read by the hook's `requires.*`/`fulfilled.*`/
@@ -254,8 +254,8 @@ The migration is staged across Phases 2-6:
    the legacy flat glob + suffix filter if the subdir is absent. The
    fallback is explicitly labelled `legacy`/`flat`/`transitional` in
    hook comments so Phase 6 can mechanically grep-and-remove it.
-   `scripts/sanitize-pipeline-id.sh` lands here so Phases 3-4 writers
-   can source it.
+   `.claude/skills/create-worktree/scripts/sanitize-pipeline-id.sh`
+   lands here so Phases 3-4 writers can source it.
 2. **Phase 3 (writers, pass 1).** Skills whose `PIPELINE_ID` is
    already effectively unique per invocation (`$TRACKING_ID`-based:
    `run-plan`, `do`) are migrated to write under the subdir. Because
@@ -313,6 +313,56 @@ All three delegation paths use the same pattern: **the parent writes
 requires AND fulfillment into its own subdir**. Child skills never
 need to know the parent's `PIPELINE_ID` for correctness — the parent
 reconciles the tracking state itself after the child returns.
+
+## Parent-tagged markers
+
+When a parent skill writes `requires.<child>.*` or
+`fulfilled.<child>.*` markers into ITS OWN subdir to track a child
+dispatch, it MAY tag those markers with an optional `parent:` field
+in the marker body:
+
+```
+parent: <parent-skill-name>
+```
+
+**Schema.** One `parent: <skill-name>` line in the marker body.
+Lowercase skill name only — no path, no version. The line is
+optional; readers MUST tolerate its absence and MUST NOT reject
+markers that lack it. Multiple `parent:` lines in the same body are
+unspecified; writers SHOULD emit at most one.
+
+**Who writes it.** The parent skill, when it constructs the
+`requires.*` / `fulfilled.*` marker for a child dispatch, into its
+OWN per-pipeline subdir. The child skill never writes `parent:` on
+its own markers (e.g., `/run-plan` does not emit `parent:` on its
+own `fulfilled.run-plan.*` under `run-plan.<slug>/`).
+
+**Who reads it.** Activity-scan readers (e.g., the dashboard's
+recent-activity view) use `parent:` to group dispatched child runs
+under their orchestrator. The hook's enforcement globs do NOT read
+`parent:` — enforcement is by basename + scope-filter only.
+
+**Worked examples** (current writers — read-only inventory, do not
+modify):
+
+- `skills/fix-issues/SKILL.md` writes
+  `requires.draft-plan.<issue-number>` with `parent: fix-issues`
+  into `fix-issues.<sprint-id>/` when dispatching `/draft-plan` for
+  a skipped issue. It later writes
+  `requires.verify-changes.<sprint-id>` with `parent: fix-issues`
+  in the same subdir.
+- `skills/work-on-plans/SKILL.md` writes
+  `requires.run-plan.<plan-slug>` and
+  `fulfilled.run-plan.<plan-slug>` with `parent: work-on-plans`
+  into `work-on-plans.<sprint-id>/` when dispatching `/run-plan`
+  per ready-queue entry. The child `/run-plan` continues to write
+  its own `fulfilled.run-plan.<plan-slug>` under
+  `run-plan.<plan-slug>/` (without `parent:`); the parent does not
+  modify that file.
+
+The field schema is informational; it does not alter the
+delegation semantics described above. Both parent-tagged and
+untagged markers are treated identically by the hook.
 
 ## Design evaluation
 
@@ -399,9 +449,39 @@ only — the orchestrator itself never commits code):
 The isolation is structural — two concurrent pipelines cannot see
 each other's markers because they live in disjoint subdirectories.
 
+### Informational marker prefixes (allow-list)
+
+The hook enforces `requires.*`, `fulfilled.*`, and `step.*` only. Any
+basename outside that set is silently ignored — pipelines can write
+human-readable progress markers without affecting commit gating.
+
+Currently defined informational prefixes:
+
+- `phasestep.<skill>.<id>.<phase>.<event>` — per-phase progress notes
+  emitted by `/run-plan` and friends. Examples:
+  - `phasestep.run-plan.<id>.<phase>.drift-detect` — emitted by Phase 3.5
+    (introduced in `docs/plans/IMPROVE_STALENESS_DETECTION.md` Phase 2) when
+    the orchestrator runs `.claude/skills/run-plan/scripts/plan-drift-correct.sh --parse` over
+    the implementation + verification reports. Informational only; the
+    hook ignores `phasestep.*`.
+  - `phasestep.run-plan.<id>.<phase>.drift-fail` — emitted by `/run-plan`
+    Phase 3.5 (and the Phase 1 step 6 sub-check b pre-dispatch gate
+    introduced in `docs/plans/IMPROVE_STALENESS_DETECTION.md` Phase 3) when a
+    PLAN-TEXT-DRIFT token cannot be auto-corrected — drift exceeds the
+    20% safe-band, an extraction rule is non-derivable, or
+    `.claude/skills/run-plan/scripts/plan-drift-correct.sh --correct` fails. Records the failure
+    reason in the marker body for the phase report; informational only,
+    the hook ignores `phasestep.*`.
+- `meta.<skill>.<index>` — metadata-only markers used by
+  `research-and-go` for dispatcher-time bookkeeping (see OQ1).
+
+If a future design needs enforcement of one of these, promote it into
+`requires.*`/`fulfilled.*`/`step.*` rather than extending the hook's
+prefix set.
+
 ## References
 
-- `plans/UNIFY_TRACKING_NAMES.md` — the plan that commissions this doc
+- `docs/plans/UNIFY_TRACKING_NAMES.md` — the plan that commissions this doc
 - `hooks/block-unsafe-project.sh.template:231` — `TRACKING_DIR` guard
 - `hooks/block-unsafe-project.sh.template:246-283` — first enforcement
   block (commit path)

@@ -1,12 +1,13 @@
 ---
 name: draft-plan
 disable-model-invocation: false
-argument-hint: "[output FILE] [rounds N] <description...>"
+argument-hint: "[output FILE] [rounds N] [auto] [brainstorm|quiz] <description...>"
 description: >-
-  Draft a high-quality plan through iterative adversarial review. Multiple
-  rounds of research, drafting, review, devil's advocate, and refinement
-  until the plan converges. Output is a plan file ready for /run-plan.
-  Usage: /draft-plan [output FILE] [rounds N] <description...>
+  Draft a high-quality plan through iterative adversarial review:
+  research, draft, review, devil's-advocate, refine — repeated until
+  convergence. Output is a plan file ready for /run-plan execution.
+metadata:
+  version: "2026.06.04+53c471"
 ---
 
 # /draft-plan [output FILE] [rounds N] \<description...> — Adversarial Plan Drafter
@@ -21,16 +22,110 @@ downstream. A weak plan executed perfectly is still a weak result.
 
 **Ultrathink throughout.**
 
+## Preflight — top-level dispatch required
+
+This skill internally dispatches reviewer + devil's-advocate + refiner sub-agents in parallel. It MUST run in a context that has the `Agent` (or `Task`) tool available.
+
+Before doing any other work, verify your tool list contains `Agent` or `Task`. If neither is present, STOP and report:
+
+> ERROR: /draft-plan requires top-level Agent dispatch capability. This invocation is running as a subagent (no Agent tool — verified by inspecting your tool list). Subagents cannot dispatch sub-subagents (Anthropic design — https://code.claude.com/docs/en/sub-agents).
+>
+> Re-invoke as one of:
+>   - User slash command: `/draft-plan <description...>`
+>   - Top-level `Skill` tool: `Skill(skill="draft-plan", args="<description...>")`
+>   - Inline orchestration by a top-level Claude that has `Agent`
+>
+> Do NOT continue. Single-agent inline degradation produces rubber-stamp findings without the adversarial diversity this skill's value depends on. The CLAUDE.md memory anchor `feedback_multi_agent_skills_top_level.md` is the recurring failure mode this preflight catches.
+
+Do not proceed past this preflight without `Agent` access.
+
+## Worktree preamble — ensure isolation when main is protected
+
+Before parsing arguments, ensure a worktree exists when main is protected.
+Dispatch the canonical helper; if `main_protected: true` and the caller is
+in main, the helper creates a worktree and prints its path on stdout
+(empty string when no worktree is required). When non-empty, `cd` into it
+and export `ZSKILLS_PATHS_ROOT` so downstream path-resolution anchors on
+the worktree, not main:
+
+```bash
+MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+TOPLEVEL=$(git rev-parse --show-toplevel)
+HELPER="$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/ensure-worktree.sh"
+# Caller-side install-integrity fallback (DA-R3-2): if /update-zskills
+# Step 3 ran as per-file-diff and skipped the new file, the helper itself
+# is missing. Emit an actionable exit-11 message instead of bash's
+# `No such file or directory`.
+if [ ! -x "$HELPER" ]; then
+  echo "draft-plan: ensure-worktree.sh missing at $HELPER — run /update-zskills to repair" >&2
+  exit 11
+fi
+# Resolve $OUTPUT_FILE and derive $TRACKING_ID before the worktree preamble
+# so the helper's --pipeline-id / positional slug are non-empty. Mirrors
+# the Arguments-section detection rule (#603 pattern): first $ARGUMENTS
+# token ending in `.md` is the output path; resolve bare names via
+# $ZSKILLS_PLANS_DIR. Phase 1's Tracking-fulfillment fence re-derives
+# $TRACKING_ID idempotently from the same $OUTPUT_FILE.
+if [ -z "${OUTPUT_FILE:-}" ]; then
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
+  for tok in $ARGUMENTS; do
+    case "$tok" in
+      */*.md) OUTPUT_FILE="$tok"; break ;;
+      *.md)   OUTPUT_FILE="$ZSKILLS_PLANS_DIR/$tok"; break ;;
+    esac
+  done
+  # Fall back to a timestamped default so downstream slug computation
+  # produces a stable, non-empty value rather than fail-closing.
+  : "${OUTPUT_FILE:=$ZSKILLS_PLANS_DIR/$(date +%Y%m%d-%H%M%S)_PLAN.md}"
+fi
+TRACKING_ID=$(basename "$OUTPUT_FILE" .md | tr '[:upper:]' '[:lower:]' | tr '_' '-')
+WT_PATH=$(bash "$HELPER" \
+  --prefix draftplan \
+  --pipeline-id "draft-plan.${TRACKING_ID}" \
+  --allow-resume \
+  --purpose "draft-plan auto-worktree; isolate plan drafting from main" \
+  "${TRACKING_ID}")
+RC=$?
+if [ "$RC" -ne 0 ]; then
+  echo "ensure-worktree failed (rc=$RC) for /draft-plan" >&2
+  # rc=3 (poisoned branch): suggest `/create-worktree resume <slug>` or
+  # delete the poisoned branch. rc=11: helper install-integrity — run
+  # `/update-zskills` to repair. Other codes: see helper script header.
+  exit "$RC"
+fi
+if [ -n "$WT_PATH" ]; then
+  cd "$WT_PATH" || { echo "draft-plan: cd $WT_PATH failed" >&2; exit 1; }
+  # R3-1 path-resolution fix: re-anchor zskills-paths.sh under the
+  # worktree so subsequent $ZSKILLS_PLANS_DIR / $ZSKILLS_AUDIT_DIR /
+  # $ZSKILLS_ISSUES_DIR resolutions land in WT, not main. Export (not
+  # just set) so child shells / re-sourcing inherits it.
+  export ZSKILLS_PATHS_ROOT="$WT_PATH"
+fi
+# Empty $WT_PATH means no worktree was created (caller already in one OR
+# main not protected); proceed in cwd. $ZSKILLS_PATHS_ROOT stays unset
+# in that case, so paths fall back to $CLAUDE_PROJECT_DIR as before.
+```
+
 ## Arguments
 
 ```
-/draft-plan [output FILE] [rounds N] <description...>
+/draft-plan [output FILE] [rounds N] [auto] [brainstorm|quiz] <description...>
 ```
 
 - **output FILE** (optional) — where to write the plan. Default:
-  `plans/<slug-from-description>.md`
+  `$ZSKILLS_PLANS_DIR/<slug-from-description>.md`
 - **rounds N** (optional) — max review/refine cycles. Default: 3. The
   process exits early if a round converges (no substantive new issues).
+- **auto** (optional positional token) — after the worktree auto-commit
+  succeeds in Phase 6, dispatch `/land-pr` to push the branch, open a PR,
+  monitor CI, and auto-merge. Without `auto`, the plan is committed in the
+  worktree but no PR is opened — caller must land manually. Mirrors the
+  `auto` token in `/run-plan`, `/do`, `/fix-issues`.
 - **description** (required) — everything after the recognized keywords.
   Can be brief ("add dark mode") or detailed ("implement thermal domain
   with conduction, convection, radiation, and multi-domain coupling to
@@ -41,18 +136,134 @@ downstream. A weak plan executed perfectly is still a weak result.
 - The **first token** ending in `.md` — output file (only when it's the
   first argument, before the description starts). This avoids false
   positives on description words like `README.md` or `CLAUDE.md`.
-  If the token contains `/`, use as-is; otherwise prepend `plans/`.
+  If the token contains `/`, use as-is; otherwise resolve via
+  `$ZSKILLS_PLANS_DIR/<token>` (sourcing
+  `.claude/skills/update-zskills/scripts/zskills-paths.sh` from the
+  orchestrator's bash fence; falls back to `plans/` when config silent).
 - `rounds` followed by a number — max review cycles
+- `auto` (whitespace-anchored, case-insensitive) — sets `AUTO_FLAG=1`
+  for Phase 6's `/land-pr` dispatch
+- `brainstorm` | `quiz` (a single mutually-exclusive **steering selector**,
+  recognized **ONLY as a leading flag token** — in the flag cluster before
+  the description begins, like `output`/`rounds`/`auto`, case-insensitive) —
+  sets `STEERING_MODE` to one of `brainstorm` or `quiz` (default: empty).
+  `brainstorm` loads the interactive brainstorm dialogue
+  (`references/brainstorm.md`) before Phase 1; `quiz` conducts an interactive
+  requirements interview before drafting by loading (`references/quiz.md`).
+  Both are pre-draft interactive interviews occupying the SAME steering seam,
+  so they are **mutually exclusive** — requesting both (in either order,
+  `/draft-plan brainstorm quiz …` or `/draft-plan quiz brainstorm …`) is a
+  fail-loud error (`exit 2`), not a silent mode drop (#936, #944). A
+  `brainstorm`/`quiz` appearing **within the description text** is part of
+  the description, NOT the flag — unlike `auto`, the selector is NOT detected
+  match-anywhere, so a description like "build a quiz app" or "Build a
+  brainstorm app for kids" does NOT trigger either mode (the leading-cluster
+  scan `break`s at the first non-flag token; see the detection note below and
+  the Examples block) (#914). The exact-match `case` arms also mean
+  `brainstorming`/`brainstormed`/`brainstorms`/`quizzes` do NOT trigger.
 - Everything else (from the first unrecognized non-flag token onward) is
   the description
 
+```bash
+AUTO_FLAG=0
+if [[ "$ARGUMENTS" =~ (^|[[:space:]])[aA][uU][tT][oO]($|[[:space:]]) ]]; then
+  AUTO_FLAG=1
+fi
+```
+
+**`STEERING_MODE` is detected by LEADING-FLAG recognition — NOT `auto`'s
+match-anywhere regex.** `brainstorm`/`quiz` fire **only** when they appear
+in the leading flag cluster, before the first description token. If a
+description word "quiz"/"brainstorm" set the mode (the way a description
+word "auto" trips `AUTO_FLAG` today — a pre-existing exposure NOT inherited
+here), then an autonomously-dispatched call from `/research-and-plan` (which
+passes the user description verbatim) or the `/run-plan` delegate
+(`/draft-plan plans/FOO.md <desc> auto`) would hang the pipeline on an
+interactive prompt with no human to answer. So the parse consumes the
+leading cluster first and only then tests for the steering tokens. Tokenize
+the leading cluster: consume, **in any order**, the output-file token
+(either the literal `output <path>`, OR a bare leading `*.md` token),
+`rounds N` (consuming the numeric value token after `rounds`, so the bare
+`N` is not mis-read as the first description token), `auto`, `brainstorm`,
+and `quiz`. The **first token matching none of these** begins the
+description, and everything from there (including any later
+`quiz`/`brainstorm`) is description, not a flag.
+
+`brainstorm` and `quiz` are **mutually exclusive** — both are pre-draft
+interactive interviews occupying the SAME steering seam (`brainstorm` makes
+the post-research steering checkpoint skip, "user already steered in the
+dialogue"; `quiz` REPLACES that same checkpoint with its interview loop,
+branch (a) of the 3-way steering checkpoint below), and running both at once
+is contradictory (two competing interviews, two separate
+`/tmp/draft-plan-{brainstorm,quiz}-$TRACKING_ID.md` notes files both
+claiming to be the pre-draft steering). Rather than represent-then-forbid
+the illegal "both" state with two booleans, a single `STEERING_MODE` (one of
+`""`, `brainstorm`, `quiz`) makes it **unrepresentable**: a `set_steering`
+helper sets the mode the first time, and FAILS LOUD (`exit 2`) if a second,
+DIFFERENT steering token is seen. Because both tokens are recognized by the
+SAME leading-cluster scan (no token[0]-only anchor for `brainstorm`), the
+conflict is detected regardless of order — `/draft-plan brainstorm quiz X`
+and `/draft-plan quiz brainstorm X` BOTH `exit 2` (#936, #944 — genuine
+order-independence; the prior two-parser design only errored on the first
+order). A repeated SAME token (`brainstorm brainstorm X`) is a harmless
+no-op:
+
+```bash
+STEERING_MODE=""   # "" | brainstorm | quiz — single mutually-exclusive selector
+# set_steering MODE: set STEERING_MODE the first time; fail loud (exit 2) on
+# a conflicting second mode; no-op on a repeat of the same mode. The illegal
+# "both" state is unrepresentable, so the conflict is order-independent.
+set_steering() {
+  if [ -z "$STEERING_MODE" ]; then
+    STEERING_MODE="$1"
+  elif [ "$STEERING_MODE" != "$1" ]; then
+    echo "ERROR: brainstorm and quiz modes are mutually exclusive" >&2
+    exit 2
+  fi
+}
+# Leading-flag scan: walk the tokens, consuming recognized flags in any
+# order. Stop at the first token that is none of them — that begins the
+# description. A `quiz`/`brainstorm` AFTER the description start is
+# description text, never the flag. (Strip the description first; never match
+# raw $ARGUMENTS match-anywhere — that is exactly auto's false-positive.)
+expect_value=0   # 1 = the previous token was `output`/`rounds`; this one is its value
+for tok in $ARGUMENTS; do
+  if [ "$expect_value" = "1" ]; then
+    # The value token after `output` (a path) or `rounds` (a number);
+    # consume it unconditionally and keep scanning the leading cluster.
+    expect_value=0
+    continue
+  fi
+  ltok=$(printf '%s' "$tok" | tr '[:upper:]' '[:lower:]')
+  case "$ltok" in
+    output)     expect_value=1 ;;               # output <path> — value consumed next iter
+    rounds)     expect_value=1 ;;               # rounds N — value consumed next iter
+    auto)       ;;                              # recognized flag — consume, keep scanning
+    brainstorm) set_steering brainstorm ;;      # leading brainstorm flag (#944)
+    quiz)       set_steering quiz ;;            # leading quiz flag
+    *.md)       ;;                              # bare leading *.md output token
+    */*.md)     ;;                              # path-form leading *.md output token
+    *)          break ;;                        # first description token — stop
+  esac
+done
+```
+
 Examples:
 - `/draft-plan Add dark mode to the editor`
-- `/draft-plan THERMAL_PLAN.md Implement thermal domain` → writes `plans/THERMAL_PLAN.md`
+- `/draft-plan THERMAL_PLAN.md Implement thermal domain` → writes `$ZSKILLS_PLANS_DIR/THERMAL_PLAN.md`
 - `/draft-plan plans/THERMAL_PLAN.md Implement thermal domain` → same
 - `/draft-plan output plans/THERMAL_PLAN.md rounds 5 Implement thermal domain`
 - `/draft-plan rounds 5 Implement thermal domain with multi-domain coupling`
 - `/draft-plan Fix the README.md formatting` → description only, no output file detected
+- `/draft-plan brainstorm Add dark mode to the editor` → `STEERING_MODE=brainstorm` (leading flag) — runs the interactive brainstorm dialogue first
+- `/draft-plan quiz Add dark mode to the editor` → `STEERING_MODE=quiz` (leading flag) — runs the interactive requirements interview first
+- `/draft-plan output p.md quiz rounds 5 Add dark mode` → `STEERING_MODE=quiz` (quiz is in the leading flag cluster, in any order with `output`/`rounds`)
+- `/draft-plan output p.md brainstorm Add dark mode` → `STEERING_MODE=brainstorm` (brainstorm is in the leading flag cluster — composability parity with quiz; #944 — no longer token[0]-only)
+- `/draft-plan output p.md build a quiz app` → `STEERING_MODE` empty — "quiz" is a description word, not the leading flag (NEGATIVE example; the selector is leading-only, never match-anywhere like `auto`)
+- `/draft-plan Build a brainstorm app for kids` → `STEERING_MODE` empty — "brainstorm" is a description word; the leading-cluster scan `break`s at the first non-flag token "Build" before it is reached (#914)
+- `/draft-plan add dark mode quiz` → `STEERING_MODE` empty — a **trailing** `quiz` is description text, not the flag. This is the accepted ergonomic limitation of leading-only parsing: to enable a mode, lead with the flag (`/draft-plan quiz add dark mode`).
+- `/draft-plan brainstorm quiz Add dark mode` → **ERROR (exit 2)** — both `brainstorm` and `quiz` are leading-cluster flags and the two modes are mutually exclusive (#936, #944). Fails loud instead of silently dropping one.
+- `/draft-plan quiz brainstorm Add dark mode` → **ERROR (exit 2)** — same conflict, OTHER order. Because both tokens are recognized by the same leading-cluster scan, the mutual-exclusion error is **order-independent** (#944 — the prior two-parser design errored only on the `brainstorm quiz` order and silently swallowed `brainstorm` here).
 
 ## Pre-check — Existing file
 
@@ -66,6 +277,58 @@ intent from the original was lost.
 This handles the common case of modernizing old-format plans:
 `/draft-plan plans/OLD_PLAN.md Modernize with progress tracker and phases`
 
+## Brainstorm mode (only when the `brainstorm` flag is present)
+
+If `STEERING_MODE = brainstorm`, **Read [references/brainstorm.md](references/brainstorm.md)** via the
+Read tool and execute its dialogue loop now, before Phase 1 — UNLESS the notes file
+`/tmp/draft-plan-brainstorm-$TRACKING_ID.md` already exists with `status: ready` (a prior,
+completed dialogue — proceed straight to Phase 1 using it as the seed). If the notes file
+exists with `status: in-progress` (a dialogue interrupted by compaction/crash), RESUME it from
+its captured state rather than restarting. If `STEERING_MODE != brainstorm`, **ignore the reference file
+entirely** and proceed straight to Phase 1.
+
+## Quiz mode (only when the `quiz` flag is present) — research sequencing
+
+When `STEERING_MODE = quiz` **and** running interactively (the same predicate as the
+subagent-skip in "Post-research tracking" below — quiz never fires under a
+subagent caller in practice, since the research-and-* callers don't pass
+`quiz`), the conversational requirements interview runs **FIRST, before any
+research.** The order is strictly: **quiz interview → (on go-signal) the
+existing Phase-1 research fan-out, seeded → Phase 2 draft.** No research is
+split, moved, or interleaved — the fan-out is simply gated behind the quiz
+and seeded with the interview file. Concretely:
+
+1. **Defer the research fan-out** until the quiz produces its go-signal. Do
+   NOT dispatch the Phase-1 Research agents while `STEERING_MODE = quiz` and the quiz
+   has not yet exited.
+2. **Conduct the interview now.** The conditional-load directive and the
+   quiz loop are emitted at the "Post-research tracking" seam below (Work
+   Item 5's 3-way branch); when `STEERING_MODE = quiz` that seam is reached with the
+   research fan-out still deferred, the directive fires, and the interview
+   runs to its explicit go-signal.
+3. **On the go-signal, run the existing Phase-1 fan-out UNCHANGED**
+   (the same agents in "Research agents" below), with one additive behavior:
+   **seed each fan-out agent with the durable interview file**
+   `/tmp/draft-plan-quiz-$TRACKING_ID.md` as priors — "here is what the
+   interview established with the user; validate and extend it, do not
+   re-derive it." Also hand the fan-out the interview file's deferred
+   open-questions list so the Codebase / Prior-art agents resolve them. This
+   is the same seeding shape brainstorm mode uses (injecting the notes path
+   into each research prompt) — inject the **literal**
+   `/tmp/draft-plan-quiz-$TRACKING_ID.md` path into the prompts, never a
+   re-derived one.
+4. **Then Phase 2 drafts** from the seeded research.
+
+When `STEERING_MODE != quiz`, research runs **exactly as today** — the full Phase-1
+fan-out runs immediately, followed by the single-shot post-research
+checkpoint. quiz.md is never read and no `step.*.quiz` marker is written.
+
+The interview mechanics (loop state machine, question-style discipline,
+go-signal contract, persistence + recovery-read, transcript-capture
+distillation) live entirely in
+[references/quiz.md](references/quiz.md); this SKILL.md only orders
+quiz-before-fan-out and passes the interview file in.
+
 ## Phase 1 — Research (parallel agents)
 
 ### Tracking fulfillment
@@ -77,11 +340,19 @@ file in the MAIN repo. The pipeline subdir follows Option B layout: when
 delegated, parent exports `ZSKILLS_PIPELINE_ID` via env and we write into
 the parent's subdir; when standalone, we own our own subdir:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-draft-plan.$TRACKING_ID}"
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
 mkdir -p "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID"
 printf 'skill: draft-plan\nid: %s\noutput: %s\nstatus: started\ndate: %s\n' \
-  "$TRACKING_ID" "$OUTPUT_FILE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$OUTPUT_FILE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.draft-plan.$TRACKING_ID"
 ```
 
@@ -89,6 +360,17 @@ printf 'skill: draft-plan\nid: %s\noutput: %s\nstatus: started\ndate: %s\n' \
 
 Dispatch multiple Explore agents in parallel to investigate the problem space.
 Each agent gets the full description and a specific research focus:
+
+**Brainstorm feed-forward.** When `STEERING_MODE = brainstorm`, inject the literal
+path `/tmp/draft-plan-brainstorm-$TRACKING_ID.md` into EACH research
+agent's PROMPT, with an instruction to read it as the **primary design
+seed** (the user already steered the design in the brainstorm dialogue).
+Inject the path into the prompts — NOT into the research consolidation
+file, which does not exist until after dispatch. The Codebase / Patterns /
+Prior-art agents still run to ground the design against the repo; the
+Domain agent's "what to build" work is largely pre-answered by the
+brainstorm and may be reduced to verification. When `STEERING_MODE != brainstorm`,
+dispatch the agents normally with no notes-file injection.
 
 1. **Codebase agent** — find all relevant source files, understand current
    architecture, identify what exists and what needs to change. Map
@@ -123,7 +405,7 @@ The summary should cover:
 - Open questions or uncertainties
 
 **Similarly, write each round's review findings to files:**
-- `/tmp/draft-plan-review-round-N.md` — reviewer + devil's advocate findings
+- `/tmp/draft-plan-review-<slug>-round-N.md` — reviewer + devil's advocate findings
 - Pass these file paths to the refiner agent so it has the full context
 
 **Scope check — is this too big for one plan?** After consolidating
@@ -170,11 +452,43 @@ per their feedback and proceed to Phase 2 with the focused scope.
 After consolidating research into the summary file, create the research
 step marker:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-draft-plan.$TRACKING_ID}"
-printf 'completed: %s\n' "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'completed: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.draft-plan.$TRACKING_ID.research"
 ```
+
+**Skip this steering checkpoint when `STEERING_MODE = brainstorm`** — the user
+already steered the design, in depth, during the brainstorm dialogue, so
+re-prompting here is redundant; proceed directly to Phase 2. (This is an
+ADDITIVE condition; the existing "if running as a subagent, skip" branch
+below is unchanged.)
+
+This steering checkpoint is a **3-way branch.** The branch sits AFTER the
+scope-check decomposition `exit` above and BEFORE Phase 2:
+
+**(a) When `STEERING_MODE = quiz` and running interactively** (the same predicate
+as the subagent-skip in branch (c) below — interactive, not a subagent):
+emit the conditional-load directive
+
+> **Read [references/quiz.md](references/quiz.md) in full and follow its
+> procedure end-to-end. Do not proceed until you have read that file.**
+
+then conduct the quiz loop per that file, exiting to Phase 2 **only on the
+explicit go-signal**. Note: per "Quiz mode" above, this branch is reached
+with the Phase-1 research fan-out still DEFERRED — the interview runs first,
+and the (seeded) fan-out runs only after the go-signal, before Phase 2.
+
+**(b) When `STEERING_MODE != quiz`** (default), the existing single-shot checkpoint,
+verbatim and unchanged:
 
 **Present the research summary to the user.** If running interactively
 (user invoked `/draft-plan` directly), wait for input:
@@ -189,66 +503,58 @@ Do not stop here. The checkpoint is a pause for steering, not the end of
 the skill. After the user responds (even if they just say "looks good" or
 "continue"), move to Phase 2 without being asked again.
 
-**If running as a subagent** (dispatched by `/research-and-plan` or
+**(c) If running as a subagent** (dispatched by `/research-and-plan` or
 `/research-and-go`), skip the user checkpoint — proceed directly to
 Phase 2. The decomposition was already approved by the user in the
-parent skill.
+parent skill. (Quiz never reaches this branch in practice since the
+research-and-* callers don't pass `quiz`, but the guard is the same
+predicate and must remain — it is load-bearing for those callers.)
+
+#### Quiz exit — transcript capture + optional step marker
+
+These steps run **only when `STEERING_MODE = quiz`** (i.e., branch (a) above ran the
+quiz to its go-signal). A normal (non-quiz) run does NONE of this.
+
+1. **Transcript-capture merge (R5).** After the quiz exits, merge the
+   distilled requirements into the existing research summary file
+   `/tmp/draft-plan-research-<slug>.md` as confirmed requirements (so each
+   seeded fan-out agent treats the interview-established intent as a given to
+   validate and extend), and — in Phase 6 — add a **"Requirements captured
+   via quiz"** subsection to the plan's `## Plan Quality` section. Follow the
+   transcript-capture distillation spec in
+   [references/quiz.md](references/quiz.md) ("Transcript capture — distill,
+   don't dump"); do NOT duplicate that spec here — distill decisions plus
+   rationale, never a raw chat dump.
+
+2. **Optional `step.*.quiz` tracking marker** (convention symmetry with the
+   research/review/finalize markers; informational only, NOT hook-gated).
+   Gated behind `STEERING_MODE = quiz` so a normal run never emits it. This clones the
+   FULL research-marker fence above — including the `MAIN_ROOT` +
+   `PIPELINE_ID` derivation and the pipeline-id sanitize call — NOT just
+   the `printf`, to avoid an empty-`PIPELINE_ID` flat-marker write:
+
+```bash
+if [ "${STEERING_MODE:-}" = "quiz" ]; then
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  else
+    . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+  fi
+  MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+  PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-draft-plan.$TRACKING_ID}"
+  PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+  [ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+  printf 'completed: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
+    > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.draft-plan.$TRACKING_ID.quiz"
+fi
+```
 
 ## Phase 2 — Draft
 
 A single agent produces the initial plan based on the consolidated research
 and user feedback. The plan MUST follow a format that `/run-plan` can
 consume:
-
-### Landing mode hint
-
-Before writing the plan, determine which landing mode hint (if any) to
-embed near the top. Resolution order:
-
-1. **Explicit description suffix** — if the description passed to
-   `/draft-plan` ends with `Landing mode: pr` or `Landing mode: direct`
-   (as appended by `/research-and-plan`), that wins. Strip this suffix
-   from the description before using it in the plan body.
-2. **Config default** — otherwise read `.claude/zskills-config.json`
-   for `execution.landing`:
-
-   ```bash
-   PROJECT_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
-   CONFIG_FILE="$PROJECT_ROOT/.claude/zskills-config.json"
-   LANDING_HINT=""
-   if [ -f "$CONFIG_FILE" ]; then
-     CONFIG_CONTENT=$(cat "$CONFIG_FILE")
-     if [[ "$CONFIG_CONTENT" =~ \"landing\"[[:space:]]*:[[:space:]]*\"([^\"]*)\" ]]; then
-       LANDING_HINT="${BASH_REMATCH[1]}"
-     fi
-   fi
-   ```
-
-3. **Fallback** — if neither the description suffix nor the config
-   specifies a mode, treat it as `cherry-pick` (the default) — no hint
-   emitted.
-
-Based on the resolved mode, prepend one of the following blockquotes
-immediately after the `# Plan: <Title>` heading and before `## Overview`:
-
-- `pr`:
-  ```markdown
-  > **Landing mode: PR** -- This plan targets PR-based landing. All phases
-  > use worktree isolation with a named feature branch.
-  ```
-- `direct`:
-  ```markdown
-  > **Landing mode: direct** -- This plan targets direct-to-main landing.
-  > No worktree isolation.
-  ```
-- `cherry-pick` or absent: **no blockquote** (default behavior — do not
-  emit a hint).
-
-**This is a hint, not enforcement.** The hint exists so the implementing
-agent (and any human reader) knows which landing model the plan was
-drafted for. At execution time the `/run-plan` argument (`pr`, `direct`,
-or unspecified) always takes precedence — the embedded hint never
-overrides an explicit `/run-plan` flag.
 
 ### Required plan structure
 
@@ -275,16 +581,14 @@ status: active    # active | complete
   `complete` when all phases finish, which also signals it to close the
   linked GitHub issue (if one is present).
 
+**Phase heading format.** Use `## Phase <N> — <Name>` with an em-dash
+(`—`) as the canonical separator. The aggregator (`collect.py`) also
+accepts en-dash (`–`), colon (`:`), and hyphen (`-`) so hand-authored
+plans are not silently demoted to Reference (issue #183), but every
+template in this skill emits em-dash for consistency.
+
 ```markdown
 # Plan: <Title>
-
-> **Landing mode: PR** -- This plan targets PR-based landing. All phases
-> use worktree isolation with a named feature branch.
-<!-- OR, if direct mode:
-> **Landing mode: direct** -- This plan targets direct-to-main landing.
-> No worktree isolation.
--->
-<!-- Omit the blockquote entirely when landing mode is cherry-pick or unset. -->
 
 ## Overview
 Brief description of what this plan accomplishes and why.
@@ -415,9 +719,21 @@ whose evidence doesn't reproduce will not drive fixes.
 After both reviewer and devil's advocate agents return their findings,
 create the review step marker:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-draft-plan.$TRACKING_ID}"
-printf 'round: %s\ncompleted: %s\n' "$ROUND" "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+# $ROUND is the orchestrator-maintained loop counter (Phase 3 review/refine
+# iteration). Default to 1 if unset so the marker is informative even on the
+# first round before any explicit counter was exported.
+ROUND="${ROUND:-1}"
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'round: %s\ncompleted: %s\n' "$ROUND" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.draft-plan.$TRACKING_ID.review"
 ```
 
@@ -471,17 +787,16 @@ finding with an Evidence column (Verified / Not reproduced / No anchor
 
 ## Phase 5 — Convergence Check
 
+> Convergence is the **orchestrator's judgment**, not the refiner's self-call. Do NOT accept "CONVERGED" from the refiner agent as authoritative — the refiner just refined; it is biased toward declaring its own work done. This is a recurring failure mode in practice.
+
 After each round of review + refinement:
 
-1. **Count substantive issues** — how many findings from the reviewer and
-   devil's advocate were real problems (not false positives)?
+1. Count remaining substantive issues from the refiner's disposition table (Justified-not-fixed entries plus any gaps the refinement introduced).
 
 2. **Check convergence:**
-   - **0 substantive issues** → converged. Proceed to Phase 6.
-   - **Substantive issues remain AND rounds < max** → back to Phase 3
-     with the refined draft.
-   - **Max rounds reached** → proceed to Phase 6 with a "remaining
-     concerns" section noting unresolved issues.
+   - **0 substantive issues** → converged → next phase.
+   - **>0 substantive issues AND rounds < max** → another review+refine cycle. Honor the user's rounds budget; don't stop early.
+   - **Only short-circuit before max rounds when remaining substantive issues are genuinely 0.**
 
 3. **Track round history** — keep a log of each round's findings and
    resolutions. This goes into the final plan's quality section.
@@ -505,18 +820,171 @@ After each round of review + refinement:
    | 3     | 0 issues          | 0 issues                  | Converged|
    ```
 
+   **When `STEERING_MODE = quiz`**, also add a **"Requirements captured via quiz"**
+   subsection to this Plan Quality section — a short record (a few lines)
+   noting the requirements were elicited through a quiz interview and listing
+   the key decisions/assumptions confirmed. This documents *how* the plan's
+   requirements were grounded without reproducing the conversation. Produce it
+   from the transcript-capture distillation per
+   [references/quiz.md](references/quiz.md) ("Transcript capture — distill,
+   don't dump"); distill, do NOT dump the raw chat. When `STEERING_MODE != quiz`, omit
+   this subsection entirely.
+
 2. **Write the plan file** to the output path. The user can't review what
    they can't read — plans are often too large to meaningfully summarize
    in chat. Write first, then let the user read the actual file.
 
-3. **Update the plan index:**
-   - If `plans/PLAN_INDEX.md` exists, add a row to the "Ready to Run" table
-     with the new plan's filename (as a relative link), phase count, first
-     phase name, priority `Medium`, and a one-line note from the overview.
-   - If `plans/PLAN_INDEX.md` does not exist, include in the report:
-     > Run `/plans rebuild` to generate a plan index.
+3. **Auto-commit the plan file (if in a worktree).** When `$TOPLEVEL` is
+   a worktree (not main), stage and commit `$OUTPUT_FILE` so the plan is
+   captured on the feature branch rather than left as a dirty file in
+   main. This is the file-write-time backstop that pairs with the
+   preamble's structural isolation:
 
-4. **Present the result:**
+   ```bash
+   # Self-contained; belt-and-suspenders cd in case WT_PATH was set above.
+   [ -n "${WT_PATH:-}" ] && cd "$WT_PATH" 2>/dev/null || true
+   MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
+   TOPLEVEL=$(git rev-parse --show-toplevel)
+   if [ "$TOPLEVEL" != "$MAIN_ROOT" ]; then
+     # Re-source path-config under the worktree root so $ZSKILLS_PLANS_DIR
+     # etc resolve to TOPLEVEL/... rather than $CLAUDE_PROJECT_DIR/... — R3-1.
+     # Belt-and-suspenders: the preamble already exported this, but the
+     # fence re-exports in case the preamble code path was bypassed
+     # (e.g., caller-in-worktree, where WT_PATH was empty but TOPLEVEL is
+     # already a worktree — we want paths anchored on TOPLEVEL).
+     export ZSKILLS_PATHS_ROOT="$TOPLEVEL"
+     if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+       export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+       . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+     else
+       . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+     fi
+
+     # R3-1 path-remap: if $OUTPUT_FILE was computed BEFORE the preamble set
+     # $ZSKILLS_PATHS_ROOT (e.g., a stale value cached in the caller's
+     # argument-resolution block), it may still be MAIN-anchored. Re-anchor
+     # to TOPLEVEL. This is the load-bearing remap.
+     case "$OUTPUT_FILE" in
+       "$MAIN_ROOT"/*) OUTPUT_FILE="$TOPLEVEL/${OUTPUT_FILE#"$MAIN_ROOT/"}" ;;
+     esac
+
+     # Portable FILE_REL (DA-R2-1, R3-6: adapted from warn-config-drift.sh:181-203).
+     FILE_REL=""
+     if FILE_REL=$(realpath --relative-to="$TOPLEVEL" "$OUTPUT_FILE" 2>/dev/null) \
+          && [ -n "$FILE_REL" ]; then
+       case "$FILE_REL" in /*) FILE_REL="" ;; esac
+     fi
+     if [ -z "$FILE_REL" ]; then
+       ABS_FILE=$(cd "$(dirname "$OUTPUT_FILE")" 2>/dev/null && pwd)/$(basename "$OUTPUT_FILE")
+       case "$ABS_FILE" in
+         "$TOPLEVEL"/*) FILE_REL="${ABS_FILE#"$TOPLEVEL"/}" ;;
+         *) echo "draft-plan: cannot normalize $OUTPUT_FILE vs $TOPLEVEL" >&2; exit 1 ;;
+       esac
+     fi
+     # Out-of-tree guard (DA-R2-5). After the path-remap above, FILE_REL
+     # should never be `../*` for legitimate inputs; if it is, fail loud
+     # (something is wrong with the caller's resolution).
+     case "$FILE_REL" in
+       /*|../*) echo "draft-plan: $OUTPUT_FILE is outside worktree $TOPLEVEL" >&2; exit 1 ;;
+     esac
+
+     git -C "$TOPLEVEL" add "$FILE_REL"
+     STAGED=$(git -C "$TOPLEVEL" diff --cached --name-only)
+     if [ "$STAGED" != "$FILE_REL" ]; then
+       echo "draft-plan: unexpected staged set: $STAGED (expected $FILE_REL only)" >&2
+       exit 1
+     fi
+     if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+       export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+       . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+     else
+       . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+     fi
+
+     # Per-skill commit subject (R2-F8: case-stmt, not table cell).
+     BASE=$(basename "$FILE_REL" .md)
+     case "draft-plan" in
+       draft-plan)  COMMIT_MSG_SUBJECT="docs(plans): draft $BASE" ;;
+       refine-plan) COMMIT_MSG_SUBJECT="docs(plans): refine $BASE" ;;
+       draft-tests) COMMIT_MSG_SUBJECT="docs(tests): draft test specs for $BASE" ;;
+     esac
+
+     if [ -n "$COMMIT_CO_AUTHOR" ]; then
+       git -C "$TOPLEVEL" commit --trailer "Co-Authored-By: $COMMIT_CO_AUTHOR" -m "$COMMIT_MSG_SUBJECT"
+     else
+       git -C "$TOPLEVEL" commit -m "$COMMIT_MSG_SUBJECT"
+     fi
+   fi
+   ```
+
+4. **Auto-land via `/land-pr` (when `auto` was passed).** Issue #581: in
+   projects with `execution.landing: pr` + `main_protected: true`, the
+   plan file is committed in the worktree (above) but never reaches main
+   without a `/land-pr` dispatch. When the user passed the `auto`
+   positional token, dispatch `/land-pr` so the branch pushes, a PR
+   opens, CI runs, and auto-merge lands the plan on main — making
+   `/draft-plan plans/X.md auto && /run-plan plans/X.md auto` work end
+   to end. Without `auto`, the worktree commit stands and the caller
+   lands manually.
+
+   ```bash
+   if [ "${AUTO_FLAG:-0}" = "1" ] && [ "$TOPLEVEL" != "$MAIN_ROOT" ]; then
+     if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+       export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+       . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+     else
+       . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+     fi
+     BRANCH_NAME=$(git -C "$TOPLEVEL" rev-parse --abbrev-ref HEAD)
+     SLUG="$TRACKING_ID"
+     PR_TITLE="docs(plans): draft $(basename "$OUTPUT_FILE" .md) via /draft-plan"
+     BODY_FILE="/tmp/pr-body-draft-plan-${SLUG}-$$.md"
+     RESULT_FILE="/tmp/land-pr-result-draft-plan-${SLUG}-$$.txt"
+     cat > "$BODY_FILE" <<BODY
+## Summary
+
+\`/draft-plan\` produced a plan file at \`$OUTPUT_FILE\` via $ROUND round(s)
+of adversarial review (reviewer + devil's-advocate + refiner).
+
+See the plan's \`## Plan Quality\` section for round history and remaining
+concerns.
+
+## Test plan
+
+- [x] Plan file committed on the draftplan branch (worktree-isolated)
+- [ ] No functional tests — this PR ships a plan document only; CI will
+      run skill-conformance / hook / fixture suites
+BODY
+     LAND_ARGS="--branch=$BRANCH_NAME --title=\"$PR_TITLE\" --body-file=$BODY_FILE --result-file=$RESULT_FILE --landed-source=draft-plan --worktree-path=$TOPLEVEL --tracking-id=draft-plan.$SLUG --auto"
+
+     # Skill: { skill: "land-pr", args: "$LAND_ARGS" }
+
+     # Allow-list parse the /land-pr result (canonical caller-loop pattern —
+     # never `source`). See skills/land-pr/references/caller-loop-pattern.md.
+     if [ -f "$RESULT_FILE" ]; then
+       declare -A LP
+       while IFS='=' read -r KEY VALUE; do
+         case "$KEY" in
+           STATUS|PR_URL|PR_NUMBER|CI_STATUS|PR_STATE|REASON)
+             LP["$KEY"]="$VALUE" ;;
+           "") ;;
+           *) ;;  # unknown keys ignored (forward-compat)
+         esac
+       done < "$RESULT_FILE"
+       echo "/land-pr: STATUS=${LP[STATUS]:-?} CI_STATUS=${LP[CI_STATUS]:-?} PR=${LP[PR_URL]:-none}" >&2
+       rm -f "$RESULT_FILE"
+     else
+       echo "WARN: /draft-plan: /land-pr produced no result file at $RESULT_FILE" >&2
+     fi
+   fi
+   ```
+
+5. **Plan index — do not touch.** The plan index is regenerated from
+   source-of-truth by `/plans rebuild` and auto-refreshed by `/plans`
+   Mode: Show when the source has changed. No manual update needed
+   here.
+
+6. **Present the result:**
    > Plan drafted in N rounds (converged / max rounds reached).
    > [Remaining concerns if any]
    >
@@ -528,16 +996,24 @@ After each round of review + refinement:
 
 ### Post-finalize tracking
 
-After writing the plan file and updating the index, create the finalize
-step marker and update the fulfillment file to complete:
+After writing the plan file, create the finalize step marker and
+update the fulfillment file to complete:
 ```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
 MAIN_ROOT=$(cd "$(git rev-parse --git-common-dir)/.." && pwd)
 PIPELINE_ID="${ZSKILLS_PIPELINE_ID:-draft-plan.$TRACKING_ID}"
-printf 'completed: %s\n' "$(TZ=America/New_York date -Iseconds)" \
+PIPELINE_ID=$(bash "$ZSKILLS_SKILLS_ROOT/create-worktree/scripts/sanitize-pipeline-id.sh" "$PIPELINE_ID")
+[ -n "$PIPELINE_ID" ] || { echo "tracking: empty PIPELINE_ID — refusing flat write" >&2; exit 1; }
+printf 'completed: %s\n' "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/step.draft-plan.$TRACKING_ID.finalize"
 
 printf 'skill: draft-plan\nid: %s\noutput: %s\nstatus: complete\ndate: %s\n' \
-  "$TRACKING_ID" "$OUTPUT_FILE" "$(TZ=America/New_York date -Iseconds)" \
+  "$TRACKING_ID" "$OUTPUT_FILE" "$(TZ="${TIMEZONE:-UTC}" date -Iseconds)" \
   > "$MAIN_ROOT/.zskills/tracking/$PIPELINE_ID/fulfilled.draft-plan.$TRACKING_ID"
 ```
 
@@ -559,9 +1035,7 @@ printf 'skill: draft-plan\nid: %s\noutput: %s\nstatus: complete\ndate: %s\n' \
   a mandate to fix. Devil's advocate findings are *especially* prone to
   confidently-false empirical claims because the role incentivizes
   plausibility, not truth.
-- **Convergence means no new substantive issues.** Not "the same issues
-  rephrased." If the devil's advocate keeps finding real new problems, the
-  plan isn't ready.
+- **Convergence is the orchestrator's call** based on the refiner's disposition table, not the refiner's self-declaration. Run all budgeted rounds unless issues drop to 0.
 - **Respect constraints.** The plan must not require anything CLAUDE.md
   prohibits: no external solvers, no bundlers, no external dependencies
   without approval.

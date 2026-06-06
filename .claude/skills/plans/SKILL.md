@@ -1,18 +1,18 @@
 ---
 name: plans
 disable-model-invocation: true
-argument-hint: "[rebuild | next | details | work N [auto] [every SCHEDULE] [now]] | stop | next-run"
+argument-hint: "[rebuild | next | details]"
 description: >-
-  Plan dashboard and batch executor. View plan status, find the next
-  ready plan, or work through plans automatically.
-  Usage: /plans [rebuild | next | work N [auto] [every SCHEDULE]]
+  Plan dashboard. View plan status, find the next ready plan. For batch
+  execution, see `/work-on-plans`.
+metadata:
+  version: "2026.06.04+58727c"
 ---
 
-# /plans [rebuild | next | details | work N] — Plan Dashboard & Executor
+# /plans [rebuild | next | details] — Plan Dashboard
 
-Maintains `plans/PLAN_INDEX.md` — a structured index of all plan files with
-their classification, status, and priority. Also supports batch execution
-of ready plans (like `/fix-issues` for bugs).
+Maintains `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md` — a structured index of all plan files with
+their classification, status, and priority.
 
 **Modes:**
 
@@ -20,21 +20,154 @@ of ready plans (like `/fix-issues` for bugs).
 - **rebuild** `/plans rebuild` — scan all plans, classify, regenerate
 - **next** `/plans next` — show the highest-priority ready-to-run plan with command
 - **details** `/plans details` — show every plan with a one-line description
-- **work** `/plans work N [auto]` — batch-execute next N ready plans
-- **stop** `/plans stop` — cancel scheduled runs
-- **next-run** `/plans next-run` — when does the next scheduled run fire?
+- **For batch execution:** see `/work-on-plans`.
+
+## Single source of truth
+
+All four modes consume the **Phase 4 Python aggregator**
+(`skills/zskills-dashboard/scripts/zskills_monitor/collect.py`) — never
+re-parse plan frontmatter or progress trackers from skill prose. The
+aggregator is the canonical classifier; this skill is a thin renderer
+over its JSON output.
+
+Canonical invocation (used by every mode below):
+
+```bash
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+[ -n "$PYTHON" ] || { echo "ERROR: zskills requires Python 3 — install it or set ZSKILLS_PYTHON" >&2; exit 1; }
+MAIN_ROOT=$(git rev-parse --show-toplevel)
+PYTHONPATH="$MAIN_ROOT/skills/zskills-dashboard/scripts" \
+  "$PYTHON" -m zskills_monitor.collect
+```
+
+The CLI emits a single JSON document on stdout matching the
+`collect_snapshot()` schema. The fields this skill consumes from each
+`snapshot.plans[]` entry are:
+
+- `slug`, `file`, `title`, `blurb`, `phase_count`, `phases_done`
+- `status` — frontmatter value (`active`, `complete`, `landed`, `conflict`,
+  or empty → defaults to `active`)
+- `category` — one of `"canary"`, `"issue_tracker"`, `"reference"`,
+  `"executable"` (set by `collect.py`'s `_categorize_plan`)
+- `meta_plan` — `true` if the plan body invokes `Skill: { skill: "run-plan", … }`;
+  `sub_plans` lists the slugs of its delegated children
+
+Example aggregator emission (single plan entry, fields trimmed for
+clarity — note the JSON shape this skill consumes):
+
+```json
+{
+  "slug": "example-plan",
+  "title": "Example Plan",
+  "status": "active",
+  "phase_count": 5,
+  "phases_done": 0,
+  "category": "executable",
+  "meta_plan": false,
+  "sub_plans": [],
+  "queue": {"column": "drafted", "index": -1, "mode": null}
+}
+```
+
+Canaries surface as `"category": "canary"`; issue-tracker docs as
+`"category": "issue_tracker"`; reference docs as `"category": "reference"`;
+and meta-plans add `"meta_plan": true` plus a non-empty `sub_plans[]`.
+- `queue.column` — current monitor-state column (`ready`, `drafted`,
+  `reviewed`, `landed`, etc.) or `null` if hidden
+- `phases[]` — per-row tracker entries with `n`, `name`, `status`, `commit`
+
+If `python3` is missing, the module fails to import, or the CLI exits
+non-zero, every mode below reports the error to the user verbatim and
+exits non-zero. **There is no bash fallback** — the prose classifier was
+removed when this skill migrated to the aggregator.
+
+## Index → snapshot section mapping
+
+The six sections of `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md` are derived from the
+aggregator's `category`, `status`, `phases_done`, and `queue.column`
+fields per this mapping (used by Mode: Rebuild, Mode: Show, and Mode:
+Details to group plans):
+
+| Section | Selector |
+|---------|----------|
+| **Ready to Run** | `category=="executable"` AND `status=="active"` AND `phases_done == 0` AND `queue.column != "ready"`; OR `queue.column == "ready"` (any plan explicitly placed in the ready column wins regardless of phase progress) |
+| **In Progress** | `category=="executable"` AND `status=="active"` AND `phases_done >= 1` AND `phases_done < phase_count` |
+| **Needs Review** | `category=="executable"` AND `status=="conflict"` |
+| **Complete** | `status` in `{"complete","landed"}` |
+| **Canaries** | `category=="canary"` (regardless of status — canaries never promote into other sections) |
+| **Reference (not executable)** | `category` in `{"reference","issue_tracker"}` |
+
+**Meta-plans** (`meta_plan==true`) are listed at the top level of
+whichever section their `status`/category place them in, with each entry
+in `sub_plans[]` indented beneath them using `↳` prefix. Sub-plans do
+NOT appear as separate top-level entries.
 
 ## Mode: Show (bare `/plans`)
 
-1. Read `plans/PLAN_INDEX.md`
-2. If the file does not exist, **auto-run rebuild** (Mode: Rebuild below) to
-   create it, then display the newly generated index.
-3. If the file exists, display a **actionable dashboard** — not a one-line
-   summary. Show the actual plan names and status so the user can decide
-   what to work on:
+1. Compute the source mtime — the most recently modified of
+   `$ZSKILLS_PLANS_DIR/*.md` and `.zskills/monitor-state.json`. Compare
+   against `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md`'s mtime. If the index is
+   missing OR the source is newer, **auto-run Mode: Rebuild** before
+   reading. There is no staleness warning — the source-staleness check
+   guarantees the index reflects current source on every Mode: Show
+   invocation. Drop-in script:
+
+   ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   MAIN_ROOT=$(git rev-parse --show-toplevel)
+   ZSKILLS_PATHS_ROOT="$MAIN_ROOT" \
+     if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+       export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+       . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+     else
+       source "$MAIN_ROOT/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+     fi
+
+   INDEX="$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md"
+   STATE="$MAIN_ROOT/.zskills/monitor-state.json"
+
+   needs_rebuild() {
+     [ ! -f "$INDEX" ] && return 0
+     local idx_mtime src_mtime f
+     idx_mtime=$(stat -c %Y "$INDEX" 2>/dev/null || stat -f %m "$INDEX")
+     src_mtime=0
+     for f in "$ZSKILLS_PLANS_DIR"/*.md "$STATE"; do
+       [ -e "$f" ] || continue
+       local m
+       m=$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f")
+       [ "$m" -gt "$src_mtime" ] && src_mtime="$m"
+     done
+     [ "$src_mtime" -gt "$idx_mtime" ]
+   }
+
+   if needs_rebuild; then
+     # Invoke Mode: Rebuild (see below).
+     REBUILT_AT=$(TZ="${TIMEZONE:-UTC}" date '+%Y-%m-%d %H:%M %Z')
+     mkdir -p "$ZSKILLS_AUDIT_DIR"
+     PYTHONPATH="$MAIN_ROOT/skills/zskills-dashboard/scripts" \
+       "$PYTHON" -m zskills_monitor.collect \
+       | "$PYTHON" "$ZSKILLS_SKILLS_ROOT/plans/scripts/render-index.py" \
+           --rebuilt-at "$REBUILT_AT" \
+       > "$INDEX"
+   fi
+   ```
+
+2. Read `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md`.
+3. Display an **actionable dashboard** — not a one-line summary. Show the
+   actual plan names and status so the user can decide what to work on:
 
    ```
-   Plans: 5 ready, 2 in progress, 10 complete
+   Plans: 5 ready, 2 in progress, 10 complete, 6 canaries
 
    Ready to Run:
      EDITOR_GAPS_PLAN.md              9 gaps     High
@@ -47,27 +180,59 @@ of ready plans (like `/fix-issues` for bugs).
 
    Needs Review: 3 plans (old format, status ambiguous)
 
+   Canaries: 6 total (tracker state — not actual run history)
+
    Next: /run-plan plans/EDITOR_GAPS_PLAN.md
    ```
 
    Show Ready and In Progress tables with plan names, phase info, and
-   priority. Collapse Complete/Reference into counts. Highlight the
-   top-priority ready plan with a suggested `/run-plan` command.
+   priority. Collapse Complete/Reference/Canaries into counts. Highlight
+   the top-priority ready plan with a suggested `/run-plan` command. The
+   Canaries count comes from the index's Canaries section; never promote
+   a canary into Ready/In Progress in the dashboard view.
 
-4. If the file is older than 24 hours (check mtime), append:
-   > ⚠️ Index is older than 24 hours. Run `/plans rebuild` to refresh.
+4. Append a one-line footer:
+   > Note: this ranking is independent of the monitor dashboard's Ready
+   > queue. For interactive prioritization, open /zskills-dashboard.
 5. **Exit.**
+
+No 24-hour staleness warning is emitted — Step 1's source-staleness
+auto-rebuild guarantees the index is never stale at display time. If
+you ever see "this looks out of date" output, the bug is in Step 1's
+mtime comparison, not a missing manual rebuild.
 
 ## Mode: Details (`/plans details`)
 
 Show every plan with a one-line description, grouped by status. Useful
 when you have many plans and can't remember what each one is about.
 
-1. Read `plans/PLAN_INDEX.md` (auto-rebuild if missing).
-2. For each plan in the index, read its `## Overview` section (first
-   paragraph only) and extract a one-line blurb.
-3. Display grouped by status (Ready, In Progress, Complete), with the
-   blurb after each plan name:
+1. Invoke the canonical aggregator CLI (see "Single source of truth"
+   above):
+
+   ```bash
+   if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+     export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+     . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   else
+     . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+   fi
+   [ -n "$PYTHON" ] || { echo "ERROR: zskills requires Python 3 — install it or set ZSKILLS_PYTHON" >&2; exit 1; }
+   MAIN_ROOT=$(git rev-parse --show-toplevel)
+   SNAPSHOT=$(PYTHONPATH="$MAIN_ROOT/skills/zskills-dashboard/scripts" \
+     "$PYTHON" -m zskills_monitor.collect) || {
+       echo "ERROR: zskills_monitor.collect failed (rc=$?)" >&2
+       exit 1
+     }
+   ```
+
+   Parse `$SNAPSHOT` as JSON.
+2. Group `snapshot.plans[]` per the section mapping above
+   (Ready / In Progress / Needs Review / Complete / Canaries /
+   Reference). Use each plan's `blurb` field directly — `collect.py`
+   already extracted the first paragraph after `## Overview`, trimmed
+   to 240 characters.
+3. Display grouped by status (Ready, In Progress, Complete, Canaries,
+   Reference), with the blurb after each plan name:
 
    ```
    Ready to Run:
@@ -85,178 +250,151 @@ when you have many plans and can't remember what each one is about.
      BRIEFING_SKILL_PLAN.md (7 phases)
        Activity briefing and review dashboard with 5 modes
      ...
+
+   Canaries (tracker state — not actual run history):
+     CANARY1_HAPPY.md (3 phases, Ready)
+       Happy-path /run-plan single-phase canary
+     CANARY11_SCOPE_VIOLATION.md (Manual — no tracker)
+       Adversarial canary: agent attempts out-of-scope edits
+     ...
    ```
 
+   Within the Canaries group, derive the per-canary tracker state from
+   the snapshot's `phases[]` array: all rows `done` → `Complete`; some
+   `done` and some not → `In Progress`; none `done` → `Ready`; empty
+   `phases[]` (no Progress Tracker present) → `Manual — no tracker`. Do
+   not promote canaries into other groups.
 4. **Exit.**
 
 ## Mode: Rebuild (`/plans rebuild`)
 
-Scan `plans/`, classify every `.md` file, and write a fresh `plans/PLAN_INDEX.md`.
-
-### Step 1 — Inventory
+Regenerate `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md` from the aggregator
+snapshot. **There is no in-prose classifier and no in-prose
+renderer.** Classification (`category`, `status`, `phase_count`,
+`meta_plan`, `queue.column`) lives in `collect.py`; section
+bucketing, ordering, meta-plan sub-plan indentation, and markdown
+emission live in `skills/plans/scripts/render-index.py`. The
+implementing agent runs a single pipeline and exits.
 
 ```bash
-ls plans/*.md
+if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh" ]; then
+  export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+  . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-resolve-config.sh"
+else
+  . "$CLAUDE_PROJECT_DIR/.claude/skills/update-zskills/scripts/zskills-resolve-config.sh"
+fi
+MAIN_ROOT=$(git rev-parse --show-toplevel)
+ZSKILLS_PATHS_ROOT="$MAIN_ROOT" \
+  if [ -f "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh" ]; then
+    export CLAUDE_PLUGIN_ROOT="${CLAUDE_PLUGIN_ROOT}"
+    . "${CLAUDE_PLUGIN_ROOT}/skills/update-zskills/scripts/zskills-paths.sh"
+  else
+    source "$MAIN_ROOT/.claude/skills/update-zskills/scripts/zskills-paths.sh"
+  fi
+
+REBUILT_AT=$(TZ="${TIMEZONE:-UTC}" date '+%Y-%m-%d %H:%M %Z')
+mkdir -p "$ZSKILLS_AUDIT_DIR"
+
+set -o pipefail
+if ! PYTHONPATH="$MAIN_ROOT/skills/zskills-dashboard/scripts" \
+       "$PYTHON" -m zskills_monitor.collect \
+     | "$PYTHON" "$ZSKILLS_SKILLS_ROOT/plans/scripts/render-index.py" \
+         --rebuilt-at "$REBUILT_AT" \
+     > "$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md"; then
+  echo "ERROR: '$PYTHON' -m zskills_monitor.collect failed (or render-index.py rejected its output)" >&2
+  echo "Cannot regenerate $ZSKILLS_AUDIT_DIR/PLAN_INDEX.md — bailing out." >&2
+  exit 1
+fi
 ```
 
-Get all plan files. Ignore subdirectories (e.g., `plans/blocks/`).
+The script ownership split — `collect.py` for classification,
+`render-index.py` for rendering — is deliberate. PR #214 surfaced
+a prose-driven rebuild that misclassified 5 canaries as Complete
+because the precedence rule was buried in a parenthetical inside a
+prose table; pulling rendering into a deterministic Python helper
+removes that bug class. Section precedence (`category=="canary"`
+NEVER promotes; `category` in `{reference, issue_tracker}` is the
+second filter; only then does `status` apply), ordering (explicit
+`queue.column=="ready"` by index, then default by recency), and
+meta-plan sub-plan indentation are all enforced in code in
+`render-index.py`.
 
-Also count block plan files for the coverage summary:
+The "Index → snapshot section mapping" table above stays as
+documentation but is no longer load-bearing for execution — the
+single source of truth is `render-index.py`.
+
+### Optional context — block-plan coverage line
+
+The renderer's "Reference (not executable)" section is generated
+from the snapshot. If a downstream agent wants a block-plan coverage
+note in the dashboard view, the count is available via:
+
 ```bash
-BLOCK_PLANS=$(find plans/blocks -name '*.md' 2>/dev/null | wc -l)
+BLOCK_PLANS=$(find "$ZSKILLS_PLANS_DIR/blocks" -name '*.md' 2>/dev/null | wc -l)
 BLOCK_IMPLS=$(grep -c "    type: '" src/library/registry.js 2>/dev/null)
 ```
-Use the registry file for the implementation count — it's the authoritative
-registry. `find *Block.js` undercounts because some components (Resistor.js,
-Capacitor.js, etc.) don't follow the `*Block.js` naming convention.
 
-### Step 2 — Classify each file
-
-For each file, read the first ~50 lines. Classify into one of three categories:
-
-1. **Executable plan** — has `## Phase` sections (numbered phases with work
-   items) OR has a Progress Tracker table (`| Phase | Status |`). These are
-   plans that `/run-plan` can execute.
-
-   **Meta-plan detection:** If the plan's phases use `### Execution: delegate
-   /run-plan` directives referencing other plan files, it's a meta-plan. Record
-   which sub-plan files it references. In the index, sub-plans should be
-   indented under their meta-plan rather than listed independently.
-
-2. **Issue tracker** — filename ends in `_ISSUES.md` OR has an "Issue Tracker"
-   or "Issue List" heading OR is primarily a table of GitHub issue numbers.
-   List separately — these are not executable by `/run-plan`.
-   **Deterministic rule:** Files ending in `_ISSUES.md` are ALWAYS classified
-   as issue trackers, regardless of other content (e.g., phase sections).
-   The filename suffix takes precedence over content-based classification.
-
-3. **Reference document** — everything else (research docs, overviews, gap
-   analyses, block library lists). List separately.
-
-### Step 3 — Determine status for executable plans
-
-For each executable plan, determine its status:
-
-1. **Read the Progress Tracker** (if present) — a table with phase rows and
-   status indicators:
-   - All phases marked `Done` / `Complete` / has a commit hash → **Complete**
-   - Some phases done, others pending → **In Progress** (note the current
-     phase name and the next incomplete phase)
-   - No phases done (all `Not Started` / empty) → **Ready**
-
-2. **No Progress Tracker?** Check for other completion signals:
-   - Sections with `**Status:** Done` or `**Status:** Complete` → count as done
-   - If all phase sections have completion markers → **Complete**
-   - If some do → **In Progress**
-   - If the plan has phases but no status indicators at all → **Needs Review**
-     (old-format plan; status is ambiguous — may be complete, may not be)
-   - Only classify as **Ready** if the plan clearly hasn't been started
-     (e.g., freshly created by `/draft-plan`)
-
-### Step 4 — Determine priority for "Ready to Run" plans
-
-Rank ready plans by:
-
-1. **Plans referenced by `/fix-issues` "too complex" skips** — check
-   `SPRINT_REPORT.md` for "Skipped -- Too Complex" entries that reference a
-   plan file. Those plans are highest priority (blocking batch fixes).
-2. **Recently created plans** — sort by git creation date (newest first).
-   Use `git log --diff-filter=A --format=%aI -- <file>` to get each file's
-   initial commit date. This avoids conflating "recently written" with
-   "recently touched by any edit."
-3. **Alphabetical** — tiebreaker.
-
-Assign priority labels: **High** (referenced by fix-issues skips), **Medium**
-(recent), **Low** (older/alphabetical fallback).
-
-### Step 5 — Write `plans/PLAN_INDEX.md`
-
-Write the index file with this structure:
-
-```markdown
-# Plan Index
-
-Auto-generated by `/plans rebuild`. Last rebuilt: YYYY-MM-DD HH:MM ET.
-
-## Ready to Run
-
-| Plan | Phases | Next Phase | Priority | Notes |
-|------|--------|------------|----------|-------|
-| [EXAMPLE_PLAN.md](EXAMPLE_PLAN.md) | 5 | 1 -- Setup | High | Referenced by fix-issues skip #NNN |
-
-## In Progress
-
-| Plan | Phases | Current Phase | Next Phase | Notes |
-|------|--------|---------------|------------|-------|
-| [FEATURE_PLAN.md](FEATURE_PLAN.md) | 8 | 4b -- Phase B | 4c -- Phase C | 4 of 8 phases done |
-
-## Needs Review
-
-Old-format plans without progress trackers. Status is ambiguous — may be
-complete, partially done, or not started. Triage these once: mark as
-Complete, move to Ready, or rewrite with `/draft-plan plans/FILE.md`.
-
-| Plan | Phases | Issue | Notes |
-|------|--------|-------|-------|
-| [BETTER_SCOPE_PLAN.md](BETTER_SCOPE_PLAN.md) | 3 | No progress tracker | Check if scope overhaul was implemented |
-
-## Complete
-
-| Plan | Phases | Notes |
-|------|--------|-------|
-| [RUNTIME_PARITY_META.md](RUNTIME_PARITY_META.md) | 4 | Meta-plan — all sub-plans done |
-|   ↳ [RUNTIME_SIGNAL_FLOW_BLOCKS.md](RUNTIME_SIGNAL_FLOW_BLOCKS.md) | 3 | Sub-plan of RUNTIME_PARITY_META |
-|   ↳ [RUNTIME_DEPLOY_SERIALIZATION.md](RUNTIME_DEPLOY_SERIALIZATION.md) | 2 | Sub-plan of RUNTIME_PARITY_META |
-| [CODEGEN_PLAN.md](CODEGEN_PLAN.md) | 3 | All phases done |
-
-## Reference (not executable)
-
-| File | Type | Description |
-|------|------|-------------|
-| [OVERVIEW.md](OVERVIEW.md) | Reference | Project overview |
-| [ISSUES_PLAN.md](ISSUES_PLAN.md) | Issue Tracker | Master issue index |
-| Block Plans (`plans/blocks/`) | Reference | {BLOCK_IMPLS}/{BLOCK_PLANS} implemented |
-```
-
-**Notes for each section:**
-- If a section would be empty, include the table header with a single row:
-  `| (none) | | | | |`
-- Use relative links (just the filename, since index is in `plans/`)
-- Count phases by counting `## Phase` headings (or progress tracker rows)
-- For "In Progress" plans, identify both the current phase (last done) and
-  the next phase (first incomplete)
-- **Meta-plan grouping:** If a plan is a meta-plan (has `delegate /run-plan`
-  phases referencing other plan files), indent its sub-plans beneath it
-  with `↳` prefix. Sub-plans should NOT appear as separate top-level entries.
-  This makes the hierarchy visible — e.g., RUNTIME_PARITY_META owns
-  RUNTIME_SIGNAL_FLOW_BLOCKS and RUNTIME_DEPLOY_SERIALIZATION.
+Use the registry file for the implementation count — it's the
+authoritative registry. `find *Block.js` undercounts because some
+components don't follow the `*Block.js` naming convention. The
+renderer itself does not consult this — it's context for Mode: Show
+prose if desired.
 
 ## Mode: Next (`/plans next`)
 
-1. Read `plans/PLAN_INDEX.md`
-2. If the file does not exist, **auto-run rebuild** to create it first.
-3. Find the first entry in the "Ready to Run" table (highest priority)
+1. Invoke the canonical aggregator CLI (see "Single source of truth"
+   above) and parse the JSON. Apply the section mapping to identify
+   the **Ready to Run** set.
+2. If `$ZSKILLS_AUDIT_DIR/PLAN_INDEX.md` is missing, **also auto-run rebuild** so
+   the file exists for subsequent `/plans` calls. This is a
+   side-effect, not the source of truth — `Mode: Next` reads its
+   answer from the snapshot, not from the regenerated index.
+3. Pick the highest-priority Ready entry using the renderer's ordering
+   (mirrored in `render-index.py`'s `_sort_ready`):
+   `queue.column == "ready"` items first (in `queue.index` order),
+   then default-column Ready entries by recency (newest first;
+   alphabetical tiebreak by `slug`).
 4. If found, output:
    > **Next plan to run:** `EXAMPLE_PLAN.md`
    > Phases: 5, starting at Phase 1 -- Setup
    > Priority: High (referenced by fix-issues skip #NNN)
    >
    > Run with: `/run-plan plans/EXAMPLE_PLAN.md`
-5. If the "Ready to Run" table is empty or has only `(none)`:
+
+   The "starting at Phase 1 -- …" comes from the first entry in the
+   snapshot plan's `phases[]` whose `status != "done"` (or, if
+   `phases[]` is empty, from the first `## Phase` heading captured by
+   `collect.py` and exposed via `phase_count`). Phase headings match
+   the form `## Phase <N> <sep> Name` where `<sep>` is one of em-dash
+   (`—`, canonical), en-dash (`–`), colon (`:`), or hyphen (`-`).
+   Plans whose phase headings use any other separator are classified
+   as Reference (`phase_count=0`) and will not appear in Ready-to-Run.
+5. If the Ready-to-Run set is empty:
    > No plans ready to run. All executable plans are either in progress or complete.
    > Check "In Progress" plans in the index for plans that need attention.
 6. **Exit.**
 
 ## Key Rules
 
+- **Single source of truth.** All classification (`category`,
+  `meta_plan`, status, phase counts) lives in
+  `skills/zskills-dashboard/scripts/zskills_monitor/collect.py`. The
+  prose in this skill never reproduces those rules — it only describes
+  how to render the snapshot's already-computed fields.
 - **Rebuild is idempotent** — running it twice produces the same result
   (assuming no plan files changed between runs).
-- **Never modify plan files** — the index is read-only metadata. It reads
-  plans but never changes them.
-- **Skip `plans/blocks/` subdirectories** — those are block-specific plan
-  files managed by `/add-block`, not executable plans.
+- **Never modify plan files** — the index is read-only metadata. It
+  reads plans (via the aggregator) but never changes them.
+- **Skip `$ZSKILLS_PLANS_DIR/blocks/` subdirectories** — those are block-specific
+  plan files managed by `/add-block`, not executable plans.
+  `collect.py` already restricts to top-level `$ZSKILLS_PLANS_DIR/*.md`.
 - **Skip `PLAN_INDEX.md` itself** — don't index the index.
-- **Relative links** — since the index lives in `plans/`, links are just
-  filenames (e.g., `[FOO.md](FOO.md)`), not `plans/FOO.md`.
-- **Timezone** — always use America/New_York (ET) for the "Last rebuilt"
-  timestamp.
+- **Relative links** — since the index lives in `$ZSKILLS_PLANS_DIR`, links are
+  just filenames (e.g., `[FOO.md](FOO.md)`), not the full path.
+- **Timezone** — use the configured timezone (`TZ="${TIMEZONE:-UTC}" date`)
+  for the "Last rebuilt" timestamp.
+- **No bash fallback.** If `python3 -m zskills_monitor.collect` fails,
+  every mode reports the failure and exits non-zero. Per
+  `feedback_no_premature_backcompat`, this is intentional: maintaining
+  two classifiers (the prose one and the Python one) was the bug
+  Phase 9 closes.
